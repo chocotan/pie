@@ -84,13 +84,14 @@ export class UserMessageComponent extends Container {
 		);
 	}
 
-	override render(width: number): string[] {
+	override render(width: number): readonly string[] {
 		// The clock label is fixed per message, so a settled row survives frame redraws.
 		return this.renderCache.render(String(width), () => this.buildLines(width));
 	}
 
 	private buildLines(width: number): string[] {
-		const lines = super.render(width);
+		// Container output is shared across frames; decorate a copy once per cache rebuild.
+		const lines = [...super.render(width)];
 		if (lines.length === 0) {
 			return lines;
 		}

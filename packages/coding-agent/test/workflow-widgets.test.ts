@@ -250,7 +250,7 @@ describe("workflow floating and inline widgets", () => {
 			expect(more).toHaveBeenCalledOnce();
 		}
 	});
-	it("sorts running work before pending/queued work and completed rows even below the limit", () => {
+	it("keeps task status order and running-first, newest-first subagent order below the limit", () => {
 		const ui = { terminal: { rows: 40 }, requestRender: vi.fn() } as unknown as TUI;
 		const state: TaskState = {
 			nextId: 4,
@@ -287,8 +287,8 @@ describe("workflow floating and inline widgets", () => {
 		try {
 			const rows = agents.render(80).map(stripAnsi);
 			expect(rows[1]).toContain("running");
-			expect(rows[2]).toContain("queued");
-			expect(rows[3]).toContain("error");
+			expect(rows[2]).toContain("error");
+			expect(rows[3]).toContain("queued");
 			expect(rows[4]).toContain("completed");
 			agents.handleMouse(mouse(3, 1));
 			expect(open).toHaveBeenCalledWith(records[2]);

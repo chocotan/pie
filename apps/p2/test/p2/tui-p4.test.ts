@@ -15,11 +15,11 @@ import { Drafts } from "../../plugins/drafts/contract.ts";
 import { Models } from "../../plugins/models/contract.ts";
 import modelsTui from "../../plugins/models/tui.ts";
 import { portsRenderers } from "../../plugins/ports/tui.ts";
-import { Search } from "../../plugins/search/contract.ts";
+import { Search, SessionReads } from "../../plugins/search/contract.ts";
 import searchTui from "../../plugins/search/tui.ts";
 import { type Session, Sessions } from "../../plugins/sessions/contract.ts";
 import sessionsTui from "../../plugins/sessions/tui.ts";
-import { SessionMetrics } from "../../plugins/status/contract.ts";
+import { SessionMetrics, SessionStatus } from "../../plugins/status/contract.ts";
 import statusTui from "../../plugins/status/tui.ts";
 import { Subagents } from "../../plugins/subagents/contract.ts";
 import subagentsTui from "../../plugins/subagents/tui.ts";
@@ -55,6 +55,8 @@ const session = (id: string, patch: Partial<Session> = {}): Session => ({
 	pinned: false,
 	model: { provider: "faux", modelId: "faux-1" },
 	thinkingLevel: "off",
+	main: 1,
+	branches: [],
 	...patch,
 });
 const META: ModelMeta = {
@@ -95,15 +97,18 @@ function stubs(calls: Calls, sessions: Session[], options: { view?: Conversation
 				const defaultCwd = self.state("/work");
 				const defaultEnv = self.state(null);
 				catalog = sessionsState;
-				if (options.owner === false) return { variant: "guest", sessions: sessionsState };
+				if (options.owner === false) return { sessions: sessionsState };
 				return {
-					variant: "owner",
 					sessions: sessionsState,
 					defaultCwd,
 					defaultEnv,
-					create: (args: { cwd: string }, ctx: Ctx) => {
-						record("create", args);
-						const created = session(`new-${(calls.create ?? []).length}`, {
+					operations: self.state([]),
+					dismissOperation: () => {},
+					create: (args: { id: string; cwd: string }, ctx: Ctx) => {
+						const { id, ...location } = args;
+						record("create", location);
+						record("created", id);
+						const created = session(id, {
 							cwd: args.cwd,
 							updatedAt: Date.now(),
 						});
@@ -135,6 +140,7 @@ function stubs(calls: Calls, sessions: Session[], options: { view?: Conversation
 					},
 				};
 			},
+			() => (options.owner === false ? ["guest"] : ["owner"]),
 		],
 		[
 			Models,
@@ -143,7 +149,6 @@ function stubs(calls: Calls, sessions: Session[], options: { view?: Conversation
 				record("models", null);
 				if (options.owner === false) throw forbidden("models are owner-only");
 				return {
-					variant: "owner",
 					models: self.state([
 						{
 							provider: "faux",
@@ -191,7 +196,6 @@ function stubs(calls: Calls, sessions: Session[], options: { view?: Conversation
 		[
 			Subagents,
 			(_input, _principal, self) => ({
-				variant: "reader",
 				children: self.state({
 					s1: [
 						{
@@ -205,11 +209,12 @@ function stubs(calls: Calls, sessions: Session[], options: { view?: Conversation
 					],
 				}),
 			}),
+			["viewer"],
 		],
 		[
 			Search,
-			() => ({
-				variant: "owner",
+			(_input, _principal, self) => ({
+				rebuilds: self.state([]),
 				search: ({ query }: { query: string }) => ({
 					sessions: [],
 					messages: [
@@ -227,9 +232,29 @@ function stubs(calls: Calls, sessions: Session[], options: { view?: Conversation
 			}),
 		],
 		[
+			// s1 works in its root and in its subagent's conversation; s3's worker failed; s2 has an unread answer.
+			SessionStatus,
+			(_input, _principal, self) => ({
+				statuses: self.state({
+					s1: { running: true, tasks: 2, busy: [1, 2] },
+					s3: { running: false, tasks: 0, busy: [], error: "spawn failed" },
+				}),
+			}),
+			["viewer"],
+		],
+		[
+			SessionReads,
+			(_input, _principal, self) => ({
+				answers: self.state({ s2: 5 }),
+				reads: self.state({ s2: 3 }),
+				markRead: (args: unknown) => {
+					record("markRead", args);
+				},
+			}),
+		],
+		[
 			SessionMetrics,
 			(_input, _principal, self) => ({
-				variant: "reader",
 				clients: self.state(2),
 				usage: self.state(null),
 			}),
@@ -239,7 +264,6 @@ function stubs(calls: Calls, sessions: Session[], options: { view?: Conversation
 		[
 			Chat,
 			(_input, _principal, self) => ({
-				variant: "participant",
 				view: self.state(options.view ?? viewOf()),
 				model: self.state(META),
 				liveShell: self.state(null),
@@ -275,11 +299,11 @@ function stubs(calls: Calls, sessions: Session[], options: { view?: Conversation
 					return { restored: ["first queued", "second queued"], skipped: 1 };
 				},
 			}),
+			["participant"],
 		],
 		[
 			Drafts,
 			(_input, _principal, self) => ({
-				variant: "author",
 				drafts: self.state([]),
 				claim: () => ({ texts: [] }),
 			}),
@@ -400,8 +424,14 @@ test("session selector: scopes, threaded subagents, message hits, archive and re
 	let shown = await screen();
 	assert.match(shown, /Alpha work[\s\S]*└─ helper[\s\S]*Beta work/);
 	assert(!shown.includes("Elsewhere") && !shown.includes("Old archived"));
+	// Activity markers: working (the session, and the subagent whose conversation is busy), unread, a failed worker.
+	await poll(async () => /^ {2}◦ Beta work/m.test(await screen()));
+	shown = await screen();
+	assert.match(shown, /^ {2}● Alpha work/m);
+	assert.match(shown, /^ {2}● └─ helper/m);
 	send("\t");
 	await poll(async () => (await screen()).includes("Elsewhere"));
+	assert.match(await screen(), /^ {2}! Elsewhere/m);
 	// Literal message hits from Search, below the sessions.
 	typed(send, "needle");
 	await poll(async () => (await screen()).includes("Messages (literal matches)"));
@@ -417,7 +447,7 @@ test("session selector: scopes, threaded subagents, message hits, archive and re
 	await poll(() => (calls.archive?.length ?? 0) === 1);
 	assert.deepEqual(calls.archive?.[0], { id: "s1" });
 	// A list row (the footer names the viewed session too).
-	const listed = async (title: string) => new RegExp(`^(?: {2}|› )${title}`, "m").test(await screen());
+	const listed = async (title: string) => new RegExp(`^(?: {2}|› )[●!◦ ] ${title}`, "m").test(await screen());
 	await poll(async () => !(await listed("Alpha work")));
 	send(CTRL_A);
 	await poll(async () => (await screen()).includes("Archived Sessions"));
@@ -451,6 +481,21 @@ test("session selector: scopes, threaded subagents, message hits, archive and re
 	assert.equal(runtime.identity, "s1#2");
 });
 
+test("the chat showing a session's main conversation reads it through its latest answer, once", async (t) => {
+	const rows = [session("s1"), session("s2", { title: "Beta work" })];
+	const { screen, calls, runtime } = await setup(t, { sessions: rows, screen: "sessions" });
+	// The selector marks nothing; s2's unread answer shows as its marker.
+	await poll(async () => /^ {2}◦ Beta work/m.test(await screen()));
+	assert.equal(calls.markRead?.length ?? 0, 0);
+	runtime.navigate("chat", "s2");
+	await poll(() => (calls.markRead?.length ?? 0) === 1);
+	assert.deepEqual(calls.markRead?.[0], { session: "s2", through: 5 });
+	// Further changes while the stub's reads stay behind send no second call for the same answer.
+	runtime.navigate("chat");
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	assert.equal(calls.markRead?.length, 1);
+});
+
 test("/new, /name and /session", async (t) => {
 	const { screen, send, calls, runtime } = await setup(t);
 	await poll(async () => (await screen()).includes("(faux) faux-1"));
@@ -467,7 +512,8 @@ test("/new, /name and /session", async (t) => {
 	send(ENTER);
 	await poll(() => (calls.create?.length ?? 0) === 1);
 	assert.deepEqual(calls.create?.[0], { cwd: "/work", env: null });
-	await poll(() => runtime.session === "new-1");
+	// The TUI chose the new session's ID and opened it at once.
+	assert.equal(runtime.session, calls.created?.[0]);
 });
 
 test("chat controls: /compact, Escape aborts compaction, /new-context, Alt+Up restores own queued messages", async (t) => {
@@ -557,7 +603,7 @@ test("a refused hold is reported once and not retried in a loop", async (t) => {
 		version: 1,
 		params: {},
 		hostAddress: serverHost,
-		variants: { reader: { state: { value: num() } } },
+		state: { value: num() },
 	});
 	let attempts = 0;
 	const calls: Calls = {};

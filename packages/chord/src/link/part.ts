@@ -4,6 +4,7 @@
 
 import type { Context } from "../context/index.ts";
 import { ChordError } from "../data/index.ts";
+import { chordMetrics } from "../telemetry.ts";
 
 /**
  * A part (R1): a value as JSON text at its origin (and after a text decode), its UTF-8 bytes once a binary codec
@@ -82,7 +83,7 @@ export function originPart(json: string, compression: Compression | undefined, c
 	if (compression === undefined || json.length * 3 <= COMPRESS_ABOVE) return json;
 	const bytes = UTF8.encode(json);
 	if (bytes.byteLength <= COMPRESS_ABOVE) return bytes;
-	context.telemetry.metrics?.counter("chord.link.deflates").add(1);
+	chordMetrics(context.telemetry.metrics).counter("chord.link.deflates").add(1);
 	const deflated = compression.deflate(bytes);
 	return deflated.byteLength < bytes.byteLength ? new DeflatedPart(deflated) : bytes;
 }
@@ -92,7 +93,7 @@ export function originPart(json: string, compression: Compression | undefined, c
  * above `limit`; `undefined` within it. Nothing is parsed or inflated.
  */
 export function oversized(part: Part, limit: number): ChordError | undefined {
-	if (limit === Number.POSITIVE_INFINITY) return undefined;
+	if (limit === Number.POSITIVE_INFINITY || within(part, limit)) return undefined;
 	const size = sizeOf(part);
 	return size > limit ? tooLarge(size, limit, "wire") : undefined;
 }
@@ -114,14 +115,14 @@ export function openPart(
 	if (wire !== undefined) throw wire;
 	if (!(part instanceof DeflatedPart)) {
 		// Not deflated: its decoded size is its size.
-		const size = limits.decoded === Number.POSITIVE_INFINITY ? 0 : sizeOf(part);
+		const size = limits.decoded === Number.POSITIVE_INFINITY || within(part, limits.decoded) ? 0 : sizeOf(part);
 		if (size > limits.decoded) throw tooLarge(size, limits.decoded, "decoded");
 		return part;
 	}
 	let inflated = part.inflated;
 	if (inflated === undefined) {
 		if (compression === undefined) throw new Error("part: a deflated part this host did not inflate");
-		context.telemetry.metrics?.counter("chord.link.inflates").add(1);
+		chordMetrics(context.telemetry.metrics).counter("chord.link.inflates").add(1);
 		inflated = compression.inflate(part.bytes, limits.decoded);
 	}
 	switch (inflated.kind) {
@@ -145,7 +146,7 @@ export async function inflateAsync(
 	signal: AbortSignal,
 	context: Context,
 ): Promise<void> {
-	context.telemetry.metrics?.counter("chord.link.inflates").add(1);
+	chordMetrics(context.telemetry.metrics).counter("chord.link.inflates").add(1);
 	const reader = new Blob([part.bytes as Uint8Array<ArrayBuffer>])
 		.stream()
 		.pipeThrough(new DecompressionStream("deflate-raw"))
@@ -181,6 +182,14 @@ export async function inflateAsync(
 		offset += chunk.byteLength;
 	}
 	part.inflated = { kind: "bytes", bytes };
+}
+
+/**
+ * Whether text is within `limit` by its length alone: a UTF-16 unit is at most three UTF-8 bytes, so a text up to a
+ * third of the limit is not walked (a served hold's params text is checked again at each placement).
+ */
+function within(part: Part, limit: number): boolean {
+	return typeof part === "string" && part.length * 3 <= limit;
 }
 
 /** A part's size on the wire: its UTF-8 bytes (counted for text, without encoding it). */

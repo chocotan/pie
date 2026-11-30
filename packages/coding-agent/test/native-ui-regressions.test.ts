@@ -208,6 +208,7 @@ describe("native UI regressions", () => {
 			editor: { getText: () => "draft", setText: vi.fn() },
 			editorContainer: new Container(),
 			ui: ui as unknown as TUI,
+			extensionOverlays: new Map<ReturnType<TUI["showOverlay"]>, () => void>(),
 			keybindings: new KeybindingsManager(),
 		};
 		const prototype = InteractiveMode.prototype as unknown as {

@@ -3,8 +3,13 @@
 
 import type { JsonValue } from "../json.ts";
 
-/** Version of the error table below on links; adding or moving a code or reason bumps it. */
-export const PROTOCOL_VERSION = 1;
+/**
+ * The link protocol's version, announced in `hello`: a peer of another version is refused at its hello. Changing a
+ * message, a wire format, what an index means or the error table below (adding or moving a code or reason) bumps it.
+ * 4 since D149 (D181: a `bound`'s `granted` indexes a version's ticks and the members they give), 3 since ERNDL-1242
+ * (the `follow` message, `hold.follows`, `state` entries' `fresh`).
+ */
+export const PROTOCOL_VERSION = 4;
 
 /** Every code with the reasons it may carry. `invalid` requires a reason; every other code may omit it. */
 export const CHORD_ERROR_REASONS = {
@@ -18,8 +23,9 @@ export const CHORD_ERROR_REASONS = {
 	// `discarded`: a transaction cut at the seal.
 	released: ["ended", "closed", "settled", "version", "discarded"],
 	too_large: ["part"],
-	// `undeclared`: a registry no plugin serves on this host.
-	unavailable: ["locked", "park_timeout", "busy", "storage_failed", "undeclared"],
+	// `undeclared`: a registry no plugin serves on this host; `version`: waiting for a dependency refused for its version
+	// (it heals with another host's reload); `reload_cycle`: old work waiting on its own drain during a reload.
+	unavailable: ["locked", "park_timeout", "busy", "storage_failed", "undeclared", "version", "reload_cycle"],
 	aborted: [],
 } as const;
 
@@ -74,6 +80,24 @@ export type ChordError = ChordErrorClass & ChordErrorJson;
  * instances as a tagged union; this constructor signature does.
  */
 export const ChordError = ChordErrorClass as new (init: ChordErrorJson, options?: ErrorOptions) => ChordError;
+
+/**
+ * A ChordError made where something ends (an object, a reference, a hold, a link) to reject whoever still waits on
+ * it, often nobody: made without a stack. Its stack would name Chord's code that ended the thing, never the caller
+ * the error reaches, and capturing and formatting it was a quarter of the time an object's rebuild takes.
+ */
+export function stackless(init: ChordErrorJson): ChordError {
+	const limit = frames.stackTraceLimit;
+	frames.stackTraceLimit = 0;
+	try {
+		return new ChordError(init);
+	} finally {
+		frames.stackTraceLimit = limit;
+	}
+}
+
+/** V8's count of frames a new error captures (Node, workerd, Chrome); another engine ignores it and captures as ever. */
+const frames: ErrorConstructor & { stackTraceLimit?: number } = Error;
 
 /** Whether `error` is a ChordError, optionally with the given code. */
 export function isChordError<C extends ChordErrorCode = ChordErrorCode>(

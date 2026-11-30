@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { printHelp } from "../src/cli/args.ts";
+import { printAuthCommandHelp } from "../src/cli/auth-command.ts";
 import {
 	APP_NAME,
 	APP_TITLE,
@@ -33,6 +35,33 @@ describe("Pie product identity", () => {
 		expect(getAgentDir()).toBe(join(homedir(), ".pie"));
 		vi.stubEnv(ENV_AGENT_DIR, "/pie-custom");
 		expect(getAgentDir()).toBe("/pie-custom");
+	});
+	it("documents Pie's root config and session paths in command help", () => {
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		try {
+			printHelp();
+			const help = stripAnsi(String(log.mock.calls[0]?.[0]));
+			expect(help).toContain("default: ~/.pie, overridden by --agent-dir");
+			expect(help).toContain("pie --export ~/.pie/sessions/");
+			expect(help).not.toContain("~/.pie/agent");
+		} finally {
+			log.mockRestore();
+		}
+	});
+	it("uses Pie commands and the current profile in auth help", () => {
+		const profile = "/pie-auth-profile";
+		vi.stubEnv(ENV_AGENT_DIR, profile);
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		try {
+			printAuthCommandHelp();
+			const help = String(log.mock.calls[0]?.[0]);
+			expect(help).toContain("pie auth login <provider>");
+			expect(help).toContain(`Credentials are stored in ${join(profile, "auth.json")}.`);
+			expect(help).not.toContain("~/.pi/agent");
+			expect(help).not.toContain("  pi auth");
+		} finally {
+			log.mockRestore();
+		}
 	});
 	it("uses its own logo and changelog", () => {
 		initTheme("dark");

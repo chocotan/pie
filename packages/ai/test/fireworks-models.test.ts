@@ -70,7 +70,6 @@ describe("Fireworks models", () => {
 		const fast = getModel("fireworks", "accounts/fireworks/routers/kimi-k3-fast");
 		const compat = {
 			supportsStore: false,
-			supportsDeveloperRole: false,
 			supportsStrictMode: true,
 			requiresReasoningContentOnAssistantMessages: true,
 			thinkingFormat: "openai",
@@ -159,8 +158,10 @@ describe("Fireworks models", () => {
 		expect(getSupportedThinkingLevels(getModel("fireworks", modelId))).toEqual(levels);
 	});
 
-	it("uses budget-based thinking for Fireworks Messages models without adaptive thinking", async () => {
+	it("keeps non-adaptive Messages models on budget-based thinking", async () => {
+		// Use a fixed fixture: the live catalog no longer lists toggle-only Messages models.
 		const model = createFireworksModel();
+		expect(model.compat?.forceAdaptiveThinking).toBeUndefined();
 		let payload: Record<string, unknown> | undefined;
 		await streamSimple(
 			model,

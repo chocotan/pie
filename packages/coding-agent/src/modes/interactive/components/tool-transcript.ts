@@ -20,7 +20,7 @@ export class ToolTranscriptContainer extends Container {
 		return blank;
 	}
 
-	override render(width: number): string[] {
+	override render(width: number): readonly string[] {
 		this.layout.clear();
 		let previousIsTool = false;
 		let gaps: Component[] = [];

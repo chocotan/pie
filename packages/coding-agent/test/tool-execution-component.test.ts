@@ -136,6 +136,87 @@ describe("ToolExecutionComponent parity", () => {
 		expect(component.render(120)).toEqual([]);
 	});
 
+	// #12145: self-rendered output can exceed the engine's function argument limit.
+	test("renders very large self-rendered results while preserving the collapsed header", () => {
+		const output = Array.from({ length: 200_000 }, (_, index) => `line-${index}`);
+		const component = new ToolExecutionComponent(
+			"custom_tool",
+			"tool-large-self-render",
+			{},
+			{},
+			{
+				...createBaseToolDefinition(),
+				renderShell: "self",
+				renderCall: () => new Text("custom call", 0, 0),
+				renderResult: () => ({ render: () => output, invalidate() {} }),
+			},
+			createFakeTui(),
+			process.cwd(),
+		);
+		component.updateResult({ content: [], isError: false });
+		const collapsed = component.render(80);
+		expect(collapsed).toHaveLength(2);
+		expect(stripAnsi(collapsed[1])).toContain("custom call");
+
+		component.setExpanded(true);
+		const expanded = component.render(80);
+		expect(expanded).toHaveLength(output.length + 3);
+		expect(expanded.at(-1)).toBe("line-199999");
+		expect(component.render(80)).toBe(expanded);
+		component.dispose();
+	});
+
+	test.each([true, false])("routes self-rendered body mouse coordinates with leading gap %s", (leadingGap) => {
+		const events: TuiMouseEvent[] = [];
+		const component = new ToolExecutionComponent(
+			"custom_tool",
+			"tool-self-mouse",
+			{},
+			{},
+			{
+				...createBaseToolDefinition(),
+				renderShell: "self",
+				renderCall: () => new Text("custom call", 0, 0),
+				renderResult: () => ({
+					render: () => ["body one", "body two"],
+					invalidate() {},
+					handleMouse(event) {
+						events.push(event);
+						return { handled: true };
+					},
+				}),
+			},
+			createFakeTui(),
+			process.cwd(),
+		);
+		component.updateResult({ content: [], isError: false });
+		component.setLeadingGap(leadingGap);
+		component.setExpanded(true);
+		const lines = component.render(80);
+		const y = lines.indexOf("body two");
+		expect(y).toBeGreaterThan(0);
+		expect(
+			component.handleMouse({
+				type: "click",
+				button: "left",
+				x: 1,
+				y,
+				screenX: 1,
+				screenY: y,
+				width: 80,
+				height: lines.length,
+				shift: false,
+				alt: false,
+				ctrl: false,
+				clickCount: 1,
+			})?.handled,
+		).toBe(true);
+		expect(events).toHaveLength(1);
+		expect(events[0]).toMatchObject({ y: 1, height: 2 });
+		expect(component.render(80)).toBe(lines);
+		component.dispose();
+	});
+
 	test("uses built-in rendering for built-in overrides without custom renderers", () => {
 		const overrideDefinition: ToolDefinition = {
 			...createBaseToolDefinition("edit"),

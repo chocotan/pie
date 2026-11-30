@@ -1,4 +1,4 @@
-import { contribute, defineFacet, expectVariant } from "@p2/app/v1";
+import { contribute, defineFacet, expectGranted } from "@p2/app/v1";
 import { Extensions, workerOf } from "@p2/app/v1/worker";
 import { Ports } from "./contract.ts";
 import { createPortsExtension } from "./tool.ts";
@@ -7,11 +7,10 @@ export default defineFacet((host) => {
 	contribute(host, "p2.port-tools", (self) => {
 		const worker = workerOf(self);
 		const extension = createPortsExtension(
-			(query, origin, context) =>
+			(query, context) =>
 				worker().root(
-					async (ctx) =>
-						expectVariant(await ctx.get(Ports, {}), "worker").query({ conversation: 1, origin, query }, ctx),
-					context.abortSignal,
+					async (ctx) => expectGranted(await ctx.get(Ports, {}), "query").query({ conversation: 1, query }, ctx),
+					context,
 				),
 			() => worker().init.values.session.id,
 		);

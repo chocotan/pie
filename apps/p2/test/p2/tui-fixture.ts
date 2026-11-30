@@ -24,13 +24,15 @@ export const SESSION: Session = {
 	pinned: false,
 	model: { provider: "faux", modelId: "faux-1" },
 	thinkingLevel: "off",
+	main: 1,
+	branches: [],
 };
 export const sessionsStub = (session: Session): Stub => [
 	Sessions,
 	(_input, _principal, self) => ({
-		variant: "guest",
 		sessions: self.state([session]),
 	}),
+	["guest"],
 ];
 
 /**

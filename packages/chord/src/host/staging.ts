@@ -2,29 +2,45 @@
 // its own (the types it serves with their providers, the registries it serves, its facet contributions) with `load`'s
 // checks, merged into the staged table beside the live one, where a type or registry another plugin serves already
 // fails the plugin; and an object's new factory run against a recording `self`, which keeps what the factory declares
-// (natives, documents, tables, jobs, contributions, requests with their contract versions) and activates, binds and
-// opens nothing, so a reload decides each object's fate, and which plugins keep their old code, before its commit.
+// (documents, tables, jobs, contributions, requests with their contract versions) and activates, binds and opens
+// nothing, so a reload decides which plugins keep their old code before its commit, and a restart knows the requests
+// its successor will make (its readiness).
 // `load` stages its facets the same way and publishes them.
 
 import type { Context } from "../context/index.ts";
 import type { Contract, ParamsOf } from "../contracts/index.ts";
-import { contractData } from "../contracts/internal.ts";
+import { contractData, currentVersion, fingerprintOf, ticksNormal } from "../contracts/internal.ts";
 import type { Principal } from "../data/index.ts";
 import { bindProvider, checkParams } from "../data/internal.ts";
 import type { AnyDefinition } from "../documents/internal.ts";
 import type { JobDefinition } from "../jobs/index.ts";
+import { NO_ITEMS } from "../lists.ts";
 import type { Registry, RegistryProvider } from "../registries/index.ts";
 import { checkProvider, type RegistryValueSource } from "../registries/internal.ts";
+import { checkExposedOnce } from "../store/column-set.ts";
 import { checkLiveQuery } from "../store/live-query.ts";
 import type { Query } from "../store/query.ts";
 import { tableSqlName } from "../store/sql.ts";
 import type { ChordStore } from "../store/store.ts";
 import type { TableDefinition } from "../store/table.ts";
 import type { Watchable } from "../watch.ts";
+import { type AdmitSelf, type AdmittedValue, refuseAdmittedJob } from "./admission.ts";
 import type { StoreSelf } from "./attempt.ts";
 import { type Facet, type FacetContribution, type ServedEntry, setUp } from "./facet.ts";
-import type { ChordObject, LocalContract, RemoteContract, Served } from "./object.ts";
+import { followedOver } from "./follow-over.ts";
+import { checkListRule, followedMemberNode, listNode, type ReadNode } from "./member-reads.ts";
+import { grantedImplementation } from "./members.ts";
+import type { ChordObject, LocalContract, RemoteContract, Served, ServedAdmission } from "./object.ts";
 import type { Presence } from "./presence.ts";
+import {
+	firstOf,
+	listName,
+	namedBuilders,
+	namedQueryExpected,
+	oneSource,
+	tableExpected,
+	undeclaredTable,
+} from "./read-declarations.ts";
 import { retrySource } from "./retry-on.ts";
 
 /** A plugin's facet as `load` and `reload` take it: its name (its `package.json` name) and its facet. */
@@ -150,7 +166,8 @@ function stageEntry(
 		throw new Error(`${contract.name}: a host without an address serves only local types`);
 	}
 	const provider = bindProvider(contract, options.accepts ?? {});
-	const common = { plugin, provider, linger: options.linger ?? 0 };
+	const common = { plugin, provider, linger: options.linger ?? 0, traced: options.untraced !== true };
+	const admission = servedAdmission(contract, options.admit);
 	// The contract's kind decides the factory's signature and the contract's shape.
 	const served: Served =
 		contract.kind === "local"
@@ -166,14 +183,35 @@ function stageEntry(
 					kind: "remote",
 					contract: contract as RemoteContract,
 					factory: factory as Extract<Served, { kind: "remote" }>["factory"],
+					admission,
 				};
 	types.set(contract.name, served);
 }
 
+/**
+ * A served type's admission (slice 14 §2.1, D149; declaration policy): a remote contract that declares an `admission`
+ * or any tick is served with `admit`, and only such a contract is; anything else refuses the plugin. Its fingerprint
+ * covers the admission's schema and the ticks with what they give (what an admitted value expands to): what staging
+ * compares.
+ */
+function servedAdmission(contract: Contract, admit: unknown): ServedAdmission | undefined {
+	const declared = contractData(contract).admission;
+	const { ticks } = currentVersion(contract);
+	const takes = declared !== undefined || ticks.length > 0;
+	if (!takes && admit === undefined) return undefined;
+	const { name } = contract;
+	if (contract.kind === "local") throw new Error(`${name}: only a remote type takes an admission (admit)`);
+	if (!takes) throw new Error(`${name}: admit needs an admission or ticks in the contract`);
+	if (typeof admit !== "function") {
+		throw new Error(`${name}: its contract takes an admission (its admission or ticks): serve it with admit`);
+	}
+	const fingerprint = fingerprintOf({ admission: declared?.fingerprint ?? null, ticks: ticksNormal(ticks) });
+	// Plugin code: what it returns is checked when an attempt runs it.
+	return { admit: admit as ServedAdmission["admit"], fingerprint };
+}
+
 /** What a recorded factory declared: what a reload's fate and checks need, nothing activated. */
 export type Recorded = {
-	/** How many natives it opens (`self.open`). */
-	readonly natives: number;
 	readonly documents: readonly AnyDefinition[];
 	readonly tables: readonly TableDefinition[];
 	readonly jobs: readonly JobDefinition<unknown, unknown, unknown>[];
@@ -194,15 +232,34 @@ export type Request =
  * host-lifetime objects, or twice; `retryOn` sources that do not outlive the attempt; params; a document or job
  * declared at an older version than the object's, or at its version with another schema); a throw is the factory's.
  * Handles it hands out are inert, except registry values (the host's own, which `retryOn` checks by kind).
+ *
+ * An admitted type (slice 14 §2.5): its new `admit` runs first, against what an admission declares with; its new
+ * factory is rehearsed with the object's current admitted value only when that value was decided under an admission
+ * schema of the new one's fingerprint. Otherwise (another fingerprint; an object denied, parked or failed) the factory
+ * is not rehearsed, a limit accepted: its declaration errors appear at its activation, and its requests are not
+ * recorded.
  */
 export function recordFactory(object: ChordObject, served: Served, context: Context): Recorded {
 	const recording = new RecordingSelf(object, served, context);
 	// A recording `self` takes every declaration a factory makes, its handles inert.
 	const self = recording as unknown as StoreSelf;
 	try {
-		if (served.kind === "local") served.factory(object.params, self);
-		// A remote object's identity has its principal.
-		else served.factory(object.params, object.principal!, self);
+		if (served.kind === "local") {
+			recording.checkListRule(served.factory(object.params, self));
+		} else if (served.admission === undefined) {
+			// A remote object's identity has its principal.
+			recording.checkListRule(served.factory(object.params, object.principal!, self));
+		} else {
+			const { admit, fingerprint } = served.admission;
+			admit(object.params, object.principal!, recording.admitSelf());
+			const admitted = object.admitted;
+			if (admitted?.fingerprint === fingerprint) {
+				const { value, granted } = admitted.allowed;
+				// An object's decision reads its value against its contract's grants: an `AdmittedValue`.
+				const implementation = served.factory(object.params, object.principal!, value as AdmittedValue, self);
+				recording.checkListRule(grantedImplementation(served.contract, implementation, granted));
+			}
+		}
 	} catch (error) {
 		throw named(error, `plugin "${served.plugin}", ${object.label}`);
 	} finally {
@@ -218,13 +275,32 @@ function named(error: unknown, what: string): Error {
 }
 
 /**
- * The value of every handle a recording `self` hands out: any property or call gives it again, and it is never a
- * thenable. Typed `never` (a cast: it stands for every handle type, and nothing reads it as one).
+ * The value of the handles a recording `self` hands out: any property or call gives `inside(handle)` (the handle
+ * itself by default), a property `named` has gives its own handle, and it is never a thenable. Typed `never` (a cast: it stands for every handle type, and
+ * nothing reads it as one).
  */
-const INERT: never = new Proxy(() => {}, {
-	get: (_target, property) => (property === "then" ? undefined : INERT),
-	apply: () => INERT,
-}) as never;
+function inert(inside: (handle: never) => never = (handle) => handle, named?: ReadonlyMap<string, never>): never {
+	const handle: never = new Proxy(() => {}, {
+		get: (_target, property) => {
+			if (property === "then") return undefined;
+			return (typeof property === "string" ? named?.get(property) : undefined) ?? inside(handle);
+		},
+		apply: () => inside(handle),
+	}) as never;
+	return handle;
+}
+
+/** Any handle whose kind staging does not follow: a reference and everything reached through one, a derive. */
+const INERT = inert();
+
+/** A declared table's handle: what `self.query` and `self.queries` take, and no reader does. */
+const INERT_TABLE = inert(() => INERT);
+
+/** What `self.queries` returns and each named query of it: what readers take, and `self.query` does not. */
+const INERT_NAMED = inert();
+
+/** A writable's handle: one source `self.follow(over, attach)` takes, as the registry values staging has. */
+const INERT_WRITABLE = inert(() => INERT);
 
 /** A factory's `self` during staging: it records declarations and checks them; it activates nothing. */
 class RecordingSelf {
@@ -232,12 +308,14 @@ class RecordingSelf {
 	readonly #object: ChordObject;
 	readonly #served: Served;
 	readonly #context: Context;
-	#natives = 0;
 	readonly #documents = new Map<string, AnyDefinition>();
 	readonly #tables = new Map<string, TableDefinition>();
 	readonly #jobs = new Map<string, JobDefinition<unknown, unknown, unknown>>();
 	readonly #contributions = new Map<string, Registry<unknown, unknown>>();
 	readonly #requests: Request[] = [];
+	readonly #listed = new Set<string>();
+	/** What its derive, reader and list handles read, for the list rule (`member-reads.ts`); gone with the staging. */
+	readonly #graph = new Map<unknown, ReadNode>();
 
 	constructor(object: ChordObject, served: Served, context: Context) {
 		this.#object = object;
@@ -245,9 +323,31 @@ class RecordingSelf {
 		this.#context = context;
 	}
 
+	/** What a recorded `admit` declares with: references, registries, derives and live queries, recorded as its own. */
+	admitSelf(): AdmitSelf {
+		// A recording `self` takes these declarations; its handles are inert.
+		return {
+			get: (Type: Contract, params: unknown) => this.get(Type, params),
+			registry: (R: Registry<unknown, unknown>) => this.registry(R),
+			derive: (sources: unknown) => this.derive(sources),
+			liveQuery: (query: unknown, args: unknown, range: unknown) => this.liveQuery(query, args, range),
+		} as unknown as AdmitSelf;
+	}
+
+	/**
+	 * The list rule over what the factory returned (`implementation`, a remote one's as its grants exposed it): a plain
+	 * state member that reaches a recorded list or a reference's followed member throws, as at activation.
+	 */
+	checkListRule(implementation: unknown): void {
+		const { members, followed } = currentVersion(this.#served.contract);
+		// Plugin code: the attempt's member check establishes the shape; a missing member is that check's to refuse.
+		const fields = implementation as { readonly [member: string]: unknown };
+		const state = [...members.state.keys()].map((member) => [member, fields?.[member]] as const);
+		checkListRule(state, followed, (node) => this.#graph.get(node));
+	}
+
 	get recorded(): Recorded {
 		return {
-			natives: this.#natives,
 			documents: [...this.#documents.values()],
 			tables: [...this.#tables.values()],
 			jobs: [...this.#jobs.values()],
@@ -274,30 +374,92 @@ class RecordingSelf {
 		}
 		const object = this.#object;
 		store.claims.assertTable(tableSqlName(object.served.contract.name, definition.name), object);
+		checkExposedOnce(definition, this.#tables.values(), object.label);
 		this.#tables.set(definition.name, definition);
-		return INERT;
+		return INERT_TABLE;
 	}
 
-	/** A live query over a table this factory declared (its handle is inert: the query names the table), limited. */
-	query(_table: unknown, q: Query, limit: unknown): never {
+	/** A live query over a table this factory declared (the query names which), limited. */
+	query(table: unknown, q: Query, limit: unknown): never {
 		this.#assertDeclaring("query");
 		const label = this.#object.label;
-		const table = this.#tables.get(q.table.name);
-		if (table !== q.table) throw new Error(`${label}: self.query: the table is not one this factory declared`);
-		checkLiveQuery(table, q, limit, label);
+		if (table === INERT_NAMED) throw tableExpected(label);
+		const declared = this.#tables.get(q.table.name);
+		if (table !== INERT_TABLE || declared !== q.table) throw undeclaredTable(label, "query");
+		checkLiveQuery(declared, q, limit, label);
 		return INERT;
 	}
 
-	derive(): never {
+	/**
+	 * Named queries, their readers and lists: the checks an attempt makes on its declarations
+	 * (`read-declarations.ts`), then inert handles. A recorded handle says what it stands for (a table, a named query
+	 * of this object, anything else), so a table given to a reader and a named query given to `self.query` are
+	 * refused here as an attempt refuses them. What a reference's member is, is known only when it is bound: a
+	 * reader given a member that is no named query fails at activation. Staging has no effects: nothing is compiled,
+	 * read or bound, and no list's end is touched.
+	 */
+	queries(table: unknown, _options: unknown, builders: unknown): never {
+		this.#assertDeclaring("queries");
+		const { label } = this.#object;
+		if (table !== INERT_TABLE) throw undeclaredTable(label, "queries");
+		namedBuilders(label, builders);
+		return INERT_NAMED;
+	}
+
+	liveQuery(query: unknown, args: unknown, range: unknown): never {
+		this.#assertDeclaring("liveQuery");
+		const { label } = this.#object;
+		firstOf(label, "liveQuery", range);
+		this.#checkNamed(query, "liveQuery");
+		return this.#recorded({ kind: "reads", sources: [args] });
+	}
+
+	count(query: unknown, args: unknown): never {
+		this.#assertDeclaring("count");
+		this.#checkNamed(query, "count");
+		return this.#recorded({ kind: "reads", sources: [args] });
+	}
+
+	list(name: unknown, sources: unknown, options: unknown): never {
+		this.#assertDeclaring("list");
+		const { label } = this.#object;
+		firstOf(label, "list", options);
+		const [query] = oneSource(label, sources);
+		const listed = listName(label, name, this.#listed);
+		this.#checkNamed(query, `list "${listed}"`);
+		const value = this.#recorded(listNode(listed, NO_ITEMS));
+		// `{ value, more }`: its `value` the recorded list, as are its other properties (nothing reads them).
+		return inert(() => value);
+	}
+
+	/** A fresh inert handle that the list rule knows as `node`. */
+	#recorded(node: ReadNode): never {
+		const handle = inert();
+		this.#graph.set(handle, node);
+		return handle;
+	}
+
+	/** Refuses what a reader was given when it cannot be a named query: a table, or no handle of this `self`. */
+	#checkNamed(query: unknown, declaration: string): void {
+		if (query !== INERT_NAMED && query !== INERT) throw namedQueryExpected(this.#object.label, declaration);
+	}
+
+	derive(sources: unknown): never {
 		this.#assertDeclaring("derive");
-		return INERT;
+		// Plugin code: a derive's sources are a list (the attempt refuses anything else when it attaches).
+		return this.#recorded({ kind: "reads", sources: Array.isArray(sources) ? sources : [] });
 	}
 
 	get(Type: Contract, params: unknown): never {
 		this.#assertDeclaring("get");
 		const checked = checkParams(Type, params, this.#context);
 		this.#requests.push({ kind: "type", contract: Type, params: checked.params });
-		return INERT;
+		const { followed } = currentVersion(Type);
+		if (followed.size === 0) return INERT;
+		// Its followed members are followed members to the list rule (decision 138); anything else of it is inert.
+		const members = new Map<string, never>();
+		for (const member of followed) members.set(member, this.#recorded(followedMemberNode(member, Type.name)));
+		return inert((handle) => handle, members);
 	}
 
 	registry(R: Registry<unknown, unknown>): RegistryValueSource {
@@ -309,6 +471,11 @@ class RecordingSelf {
 
 	writable(): never {
 		this.#assertDeclaring("writable");
+		return INERT_WRITABLE;
+	}
+
+	events(): never {
+		this.#assertDeclaring("events");
 		return INERT;
 	}
 
@@ -331,7 +498,6 @@ class RecordingSelf {
 
 	open(): never {
 		this.#assertDeclaring("open");
-		this.#natives++;
 		return INERT;
 	}
 
@@ -339,8 +505,10 @@ class RecordingSelf {
 		throw new Error(`${this.#object.label}: self.tx runs in calls, not in a factory`);
 	}
 
-	follow(): never {
+	follow(first?: unknown, attach?: unknown): never {
 		this.#assertDeclaring("follow");
+		// Over a changing source: a registry value (the host's own) or a writable; anything else is refused.
+		if (attach !== undefined && first !== INERT_WRITABLE) followedOver(first, this.#object.label);
 		return INERT;
 	}
 
@@ -355,6 +523,7 @@ class RecordingSelf {
 	job(definition: JobDefinition<unknown, unknown, unknown>): never {
 		this.#assertDeclaring("job");
 		const object = this.#object;
+		refuseAdmittedJob(this.#served, object.label);
 		if (this.#jobs.has(definition.name))
 			throw new Error(`${object.label}: job "${definition.name}" is declared twice`);
 		if (definition.persist !== undefined) {
@@ -386,18 +555,4 @@ class RecordingSelf {
 	#assertDeclaring(declaration: string): void {
 		if (!this.declaring) throw new Error(`${this.#object.label}: self.${declaration} is valid only in the factory`);
 	}
-}
-
-/**
- * Whether `recorded`'s tables are at a version newer than `object`'s store has them: their eager migration runs at an
- * activation, so the object restarts instead of swapping (§4).
- */
-export function migratesTables(object: ChordObject, recorded: Recorded): boolean {
-	const { store } = object.host;
-	if (store === undefined) return false;
-	const owner = object.served.contract.name;
-	return recorded.tables.some((table) => {
-		const stored = store.table(tableSqlName(owner, table.name));
-		return stored !== undefined && stored.version < table.version;
-	});
 }

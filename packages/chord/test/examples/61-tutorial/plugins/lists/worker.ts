@@ -1,14 +1,16 @@
 // The lists plugin on a list's worker. The todos live in a table of the worker's store (every one kept), written and
 // read by one local object, `Store`, which shows the newest 50 live with a live query (`self.query`): Chord runs it
 // before the store goes live and again after every commit that writes the table. Each principal's `Todos` view adds
-// todos as that principal, and gives the owner `clear`, which leaves a notice: a message as data (`messages.message`),
-// never a sentence, so each viewer reads it in its own language. The store refuses a todo without text with Chord's
-// `invalid/args`.
+// todos as that principal, and grants the owner `clear` (its admission), which leaves a notice: a message as data
+// (`messages.message`), never a sentence, so each viewer reads it in its own language. The store refuses a todo without
+// text with Chord's `invalid/args`, in a span of its own (`ctx.trace`) that the app's traces show.
 
 import {
+	allow,
 	arr,
 	bool,
 	type Ctx,
+	constant,
 	defineFacet,
 	defineState,
 	defineTable,
@@ -69,8 +71,11 @@ export default defineFacet((host) => {
 			items: self.derive([newest], ([rows]) => [...rows].reverse()),
 			notice: self.derive([notices], ([value]) => value.notice),
 			add: async ({ text, by }, ctx) => {
-				// Refused as Chord refuses arguments that fail their schema: the caller gets `invalid/args`.
-				if (text === "") throw invalid("args", "a todo needs text");
+				// A span of its own under the method's: a trace shows the check, and why it refused.
+				await ctx.trace("todos.validate", { chars: text.length }, async () => {
+					// Refused as Chord refuses arguments that fail their schema: the caller gets `invalid/args`.
+					if (text === "") throw invalid("args", "a todo needs text");
+				});
 				await self.tx(async (tx) => {
 					// The number after the newest todo's: the store's transactions run one after another.
 					const { items: last } = await tx.page(items, NEWEST, 1);
@@ -79,7 +84,7 @@ export default defineFacet((host) => {
 				return null;
 			},
 			tick: async ({ id, done }, ctx) => {
-				await self.tx(async (tx) => tx.updateWhere(items, (item) => eq(item.id, id), { done }), ctx);
+				await self.tx(async (tx) => tx.update(items, { id }, { done }), ctx);
 				return null;
 			},
 			clear: async ({ by }, ctx) => {
@@ -92,17 +97,24 @@ export default defineFacet((host) => {
 			},
 		};
 	});
-	host.serve(Todos, (_params, principal, self) => {
-		const store = self.get(Store, {});
-		// Who adds a todo comes from the principal the link stamped, never from the arguments.
-		const by = principal.kind === "user" ? principal.name : principal.kind;
-		const members = {
-			items: self.derive([store.items], ([items]) => items),
-			notice: self.derive([store.notice], ([notice]) => notice),
-			add: (text: string, ctx: Ctx) => store.add({ text, by }, ctx),
-			tick: (tick: { id: number; done: boolean }, ctx: Ctx) => store.tick(tick, ctx),
-		};
-		if (principal.kind !== "owner") return { variant: "member", members };
-		return { variant: "owner", members: { ...members, clear: (ctx: Ctx) => store.clear({ by }, ctx) } };
-	});
+	host.serve(
+		Todos,
+		(_params, principal, _admitted, self) => {
+			const store = self.get(Store, {});
+			// Who adds a todo comes from the principal the link stamped, never from the arguments.
+			const by = principal.kind === "user" ? principal.name : principal.kind;
+			return {
+				items: self.derive([store.items], ([items]) => items),
+				notice: self.derive([store.notice], ([notice]) => notice),
+				add: (text: string, ctx: Ctx) => store.add({ text, by }, ctx),
+				tick: (tick: { id: number; done: boolean }, ctx: Ctx) => store.tick(tick, ctx),
+				// Exposed only to a caller granted `manage`: the owner.
+				clear: (ctx: Ctx) => store.clear({ by }, ctx),
+			};
+		},
+		{
+			admit: (_params, principal) =>
+				constant(principal.kind === "owner" ? allow({ granted: ["manage"] }) : allow({})),
+		},
+	);
 });

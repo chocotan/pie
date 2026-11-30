@@ -7,7 +7,6 @@ import {
 	type Ctx,
 	contribute,
 	defineFacet,
-	defineState,
 	defineTypedState,
 	deriveTyped,
 	forbidden,
@@ -15,13 +14,13 @@ import {
 	isGuest,
 	isOwner,
 	type P2Principal,
-	record,
+	query,
+	serveKeyed,
 } from "@p2/app/v1";
 import {
 	Authenticators,
 	cookieValue,
 	fromOrigin,
-	hasLoopbackCookie,
 	page,
 	type RequestOrigin,
 	Routes,
@@ -30,26 +29,38 @@ import {
 	SessionAccess,
 	ShareUrls,
 	sendJson,
-	serverOf,
 } from "@p2/app/v1/server";
 import { Catalog } from "../sessions/contract.ts";
 import { ChildStore, remoteEnvironments } from "../subagents/contract.ts";
 import {
-	ConnectedSchema,
 	GuestPresence,
-	LinkSchema,
-	PersonSchema,
 	Presence,
+	ShareInvite,
+	ShareInviters,
 	type ShareLink,
 	type ShareMode,
 	Shares,
 	Sharing,
 } from "./contract.ts";
-import { type GuestRow, JoinError, ShareDb } from "./db.ts";
+import {
+	emailGrantsOf,
+	GrantRows,
+	type GuestRow,
+	GuestRows,
+	JoinError,
+	LinkRows,
+	openEmails,
+	peopleOf,
+	ShareStore,
+	sortedLinks,
+} from "./store.ts";
 
 /** Registers the join routes, the guest cookie and Radius authenticators, and guest session access. */
 
 const cookieName = (port: number): string => `p2_guest_${port}`;
+
+/** Where a guest Radius admitted through an invite lands: the join page, which knows their link from the admission. */
+const INVITE_PATH = "/join/radius";
 
 /** The URL of a share link: on the first tunnel host, or on loopback when there is none. */
 function shareUrl(token: string, { allowedHosts, port }: ServerInfo): string {
@@ -102,51 +113,44 @@ async function readJson(request: IncomingMessage, limit: number): Promise<unknow
 	return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
-/** The database's links, emails and people as `Shares` shows them, and the archived sessions as last seen. */
-const Shown = defineTypedState("p2.shares", {
-	schema: obj({
-		/** Null before the catalog was first seen. */
-		archived: union([arr(str()), nul()]),
-		links: arr(LinkSchema),
-		emails: arr(str()),
-		people: arr(PersonSchema),
-	}),
+/** The archived sessions as the routine below last saw them (null before it first saw the catalog). */
+const Archived = defineTypedState("p2.shares.archived", {
+	schema: obj({ sessions: union([arr(str()), nul()]) }),
 	version: 1,
-	initial: () => ({ archived: null, links: [], emails: [], people: [] }),
+	initial: () => ({ sessions: null }),
 });
 
-/** The connected guests (in memory). */
-const Connected = defineState("p2.presence", {
-	schema: obj({ guests: record(ConnectedSchema) }),
-	version: 1,
-	initial: () => ({ guests: {} }),
-});
+/** The most links, guests and grants kept live (a live query needs a bound); far more than a server has. */
+const WINDOW = 100_000;
+
+/** Guests by ID. */
+const guestMap = <G extends { readonly id: string }>(rows: readonly G[]): Map<string, G> =>
+	new Map(rows.map((row) => [row.id, row]));
 
 export default defineFacet((host) => {
+	serveKeyed(host, ShareInviters);
 	host.serve(Shares, (_params, self) => {
 		const catalog = self.get(Catalog, {});
 		const children = self.get(ChildStore, {});
 		const server = self.get(Server, {});
-		const shown = self.state(Shown);
-		const unarchived = (session: string): boolean => !shown.value.archived?.includes(session);
-		const reload = (ctx: Ctx) =>
-			shown.change((draft) => {
-				draft.links = dbResource.value.links();
-				draft.emails = dbResource.value.emails(unarchived);
-				draft.people = dbResource.value.people();
-			}, ctx);
-		const dbResource = self.open(
-			async (ctx) => {
-				const db = new ShareDb(server.info.value.dataDir);
-				await shown.change((draft) => {
-					draft.links = db.links();
-					draft.emails = db.emails(unarchived);
-					draft.people = db.people();
-				}, ctx);
-				return db;
-			},
-			(db) => db.close(),
-		);
+		const presence = self.get(Presence, {});
+		const inviters = self.registry(ShareInviters);
+		/** The inviter to make invites with now: none while a tunnel host reaches links themselves. */
+		const inviter = () => (server.info.value.allowedHosts.length === 0 ? [...inviters.value.values()][0] : undefined);
+		const archived = self.state(Archived);
+		// Links, guests and grants: tables of the server's store, their live queries the source of the lists below.
+		const linkTable = self.table(LinkRows);
+		const guestTable = self.table(GuestRows);
+		const grantTable = self.table(GrantRows);
+		const links = self.query(linkTable, query(LinkRows), WINDOW);
+		const guests = self.query(guestTable, query(GuestRows), WINDOW);
+		const grants = self.query(grantTable, query(GrantRows), WINDOW);
+		const db = new ShareStore({
+			links: linkTable,
+			guests: guestTable,
+			grants: grantTable,
+			tx: (fn, context) => self.tx(fn, context),
+		});
 		/** The session is known and not archived. */
 		const open = async (session: string, ctx: Ctx): Promise<boolean> => {
 			const found = await catalog.get({ id: session }, ctx).catch(() => undefined);
@@ -157,7 +161,7 @@ export default defineFacet((host) => {
 			if (row === undefined) return null;
 			const sessions: Record<string, ShareMode> = {};
 			let home: { session: string; at: number } | undefined;
-			for (const grant of dbResource.value.grants(row.id)) {
+			for (const grant of await db.grants(row.id, ctx)) {
 				if (grant.removed || !(await open(grant.session, ctx))) continue;
 				sessions[grant.session] = grant.mode;
 				if (!home || grant.grantedAt >= home.at) home = { session: grant.session, at: grant.grantedAt };
@@ -188,106 +192,135 @@ export default defineFacet((host) => {
 		};
 		// Archive ends every guest's access to the session, restore gives it back: both change their grants.
 		self.on(catalog.sessions, async ({ value: sessions }, ctx) => {
-			const archived = sessions.filter((session) => session.archivedAt !== null).map((session) => session.id);
-			const previous = shown.value.archived;
-			await shown.change((draft) => {
-				draft.archived = archived;
-			}, ctx);
-			await shown.change((draft) => {
-				draft.emails = dbResource.value.emails(unarchived);
+			const now = sessions.filter((session) => session.archivedAt !== null).map((session) => session.id);
+			const previous = archived.value.sessions;
+			await archived.change((draft) => {
+				draft.sessions = now;
 			}, ctx);
 			if (previous === null) return;
 			const before = new Set(previous);
-			const after = new Set(archived);
-			const changed = [...archived.filter((id) => !before.has(id)), ...previous.filter((id) => !after.has(id))];
-			for (const session of changed) await revoke(dbResource.value.bump(session), ctx);
+			const after = new Set(now);
+			const changed = [...now.filter((id) => !before.has(id)), ...previous.filter((id) => !after.has(id))];
+			for (const session of changed) await revoke(await db.bump(session, ctx), ctx);
 		});
 		return {
-			links: deriveTyped(self, [shown], ([value]) => value.links),
-			emails: self.derive([shown], ([value]) => value.emails),
-			people: deriveTyped(self, [shown], ([value]) => value.people),
+			links: deriveTyped(self, [links], ([rows]) => sortedLinks(rows)),
+			emails: deriveTyped(self, [grants, guests, catalog.sessions], ([rows, guestRows, sessions]) => {
+				const archivedNow = new Set(sessions.filter((entry) => entry.archivedAt !== null).map((entry) => entry.id));
+				return openEmails(emailGrantsOf(rows, guestMap(guestRows)), (session) => !archivedNow.has(session));
+			}),
+			people: deriveTyped(self, [grants, guests], ([rows, guestRows]) => peopleOf(rows, guestMap(guestRows))),
+			// Radius contributes its inviter once it knows its address.
+			invites: deriveTyped(self, [inviters, server.info], () => inviter() !== undefined),
+			// Guests with neither cookie nor email are Radius admissions (their IDs); connected ones are renewed.
+			admissions: deriveTyped(self, [guests, presence.guests], ([rows, connected]) =>
+				rows
+					.filter(
+						(row) => row.secretHash === undefined && row.email === undefined && Object.hasOwn(connected, row.id),
+					)
+					.map((row) => row.id)
+					.sort(),
+			),
 			authenticate: async ({ cookie }, ctx) => {
-				const principal = await principalOf(dbResource.value.guestOfCookie(cookie), ctx);
-				if (principal) dbResource.value.seen(principal.id);
+				const principal = await principalOf(await db.guestOfCookie(cookie, ctx), ctx);
+				if (principal) await db.seen(principal.id, ctx);
 				return principal;
 			},
 			authenticateEmail: async ({ email }, ctx) => {
-				const principal = await principalOf(dbResource.value.guestOfEmail(email), ctx);
-				if (principal) dbResource.value.seen(principal.id);
+				const principal = await principalOf(await db.guestOfEmail(email, ctx), ctx);
+				if (principal) await db.seen(principal.id, ctx);
 				return principal;
 			},
-			grant: ({ id }, ctx) => principalOf(dbResource.value.guest(id), ctx),
+			authenticateAdmission: async ({ admission }, ctx) => {
+				const principal = await principalOf(await db.guestOfAdmission(admission, ctx), ctx);
+				if (principal) await db.seen(principal.id, ctx);
+				return principal;
+			},
+			grant: async ({ id }, ctx) => principalOf(await db.guest(id, ctx), ctx),
 			active: async ({ token }, ctx) => {
-				const link = dbResource.value.linkByToken(token);
+				const link = await db.linkByToken(token, ctx);
+				return link && (await open(link.session, ctx)) ? link : null;
+			},
+			invited: async ({ id }, ctx) => {
+				const link = await db.linkById(id, ctx);
 				return link && (await open(link.session, ctx)) ? link : null;
 			},
 			link: async ({ session, mode, reset, remoteConfirmed }, ctx) => {
 				await confirmRemote(session, mode, remoteConfirmed, ctx);
-				const ended = dbResource.value.link(session, mode, reset);
-				await reload(ctx);
-				await revoke(ended, ctx);
+				const previous = reset ? await db.linkOf(session, mode, ctx) : undefined;
+				await revoke(await db.link(session, mode, reset, ctx), ctx);
+				// Its invites end too, so they fail at once rather than on the join page; the link itself ended above.
+				if (previous) for (const each of inviters.value.values()) await each.withdraw(previous.id);
 				return null;
 			},
 			share: async ({ session, email, mode, remoteConfirmed }, ctx) => {
 				const normalized = normalizeEmail(email);
 				if (!normalized) throw new Error("Enter an email address");
 				await confirmRemote(session, mode, remoteConfirmed, ctx);
-				const shared = dbResource.value.share(session, normalized, email.trim(), mode);
-				await reload(ctx);
+				const shared = await db.share(session, normalized, email.trim(), mode, ctx);
 				if (shared.changed) await revoke([shared.guest], ctx);
 				return null;
 			},
 			remove: async ({ session, guestId }, ctx) => {
-				if (dbResource.value.remove(session, guestId)) await revoke([guestId], ctx);
-				await reload(ctx);
+				if (await db.remove(session, guestId, ctx)) await revoke([guestId], ctx);
 				return null;
 			},
 			join: async ({ token, name, cookie }, ctx) => {
-				const db = dbResource.value;
-				const link = db.linkByToken(token);
+				const link = await db.linkByToken(token, ctx);
 				if (!link || !(await open(link.session, ctx))) throw new JoinError("This share has ended");
 				// The same browser keeps its identity and gains the session; a removed one cannot join it again.
-				const existing = cookie === undefined ? undefined : db.guestOfCookie(cookie);
-				const joined = db.join(link, name, existing);
+				const existing = cookie === undefined ? undefined : await db.guestOfCookie(cookie, ctx);
+				const joined = await db.join(link, name, existing, ctx);
 				if (joined.changed) await revoke([joined.guest], ctx);
 				return { session: link.session, ...(joined.cookie ? { cookie: joined.cookie } : {}) };
 			},
+			joinAdmission: async ({ link: id, admission, name }, ctx) => {
+				const link = await db.linkById(id, ctx);
+				if (!link || !(await open(link.session, ctx))) throw new JoinError("This share has ended");
+				const existing = await db.guestOfAdmission(admission, ctx);
+				const joined = await db.join(link, name, existing, ctx, admission);
+				if (joined.changed) await revoke([joined.guest], ctx);
+				return { session: link.session };
+			},
+			invite: async ({ session, mode, validFor, remoteConfirmed }, ctx) => {
+				// Only a new read/write link on a remote environment is confirmed; copying an existing one is not.
+				const exists = (await db.linkOf(session, mode, ctx)) !== undefined;
+				await confirmRemote(session, mode, remoteConfirmed || exists, ctx);
+				const link = await db.ensureLink(session, mode, ctx);
+				// A tunnel host reaches the link itself; without one, a transport that admits link holders makes an invite.
+				const made = inviter();
+				return made
+					? made.invite(link.id, INVITE_PATH, validFor)
+					: { url: shareUrl(link.token, server.info.value), expiresAt: null };
+			},
 		};
 	});
 
-	host.serve(Presence, (_params, self) => {
-		const connected = self.state(Connected);
+	host.serve(ShareInvite, ({ session }, principal, self) => {
+		if (!isOwner(principal)) throw forbidden("sharing is owner-only");
+		const shares = self.get(Shares, {});
 		return {
-			guests: self.derive([connected], ([value]) => value.guests),
-			enter: async (guest, ctx) => {
-				await connected.change((draft) => {
-					draft.guests[guest.id] = guest;
-				}, ctx);
-				return null;
-			},
-			leave: async ({ id }, ctx) => {
-				await connected.change((draft) => {
-					delete draft.guests[id];
-				}, ctx);
-				return null;
-			},
+			invites: shares.invites,
+			invite: ({ mode, validFor, remoteConfirmed }, ctx) =>
+				shares.invite({ session, mode, validFor, ...(remoteConfirmed ? { remoteConfirmed } : {}) }, ctx),
 		};
 	});
 
-	host.serve(GuestPresence, (_params, principal, self) => {
-		if (isOwner(principal)) return { variant: "owner", members: {} };
-		if (!isGuest(principal)) throw forbidden("owners and guests only");
-		const presence = self.get(Presence, {});
-		const server = serverOf(self);
-		const { id, name, sessions } = principal;
-		// One object per guest revision: live while any of the guest's tabs holds it.
-		self.open(
-			(ctx) => presence.enter({ id, name, sessions }, ctx),
-			async () => {
-				await server().root((ctx) => presence.leave({ id }, ctx));
-			},
-		);
-		return { variant: "guest", members: {} };
+	// The guests connected now: every guest principal holding a `GuestPresence` (one per tab; a link drop is a leaving).
+	const holders = host.references(GuestPresence);
+	host.serve(Presence, (_params, self) => ({
+		guests: self.derive([holders], ([references]) => {
+			const guests: Record<string, { id: string; name: string; sessions: Record<string, ShareMode> }> = {};
+			for (const { principal } of references)
+				if (isGuest(principal))
+					guests[principal.id] = { id: principal.id, name: principal.name, sessions: principal.sessions };
+			return guests;
+		}),
+	}));
+
+	host.serve(GuestPresence, (_params, principal) => {
+		if (!isOwner(principal) && !isGuest(principal)) throw forbidden("owners and guests only");
+		return {};
 	});
 
 	host.serve(Sharing, ({ session }, principal, self) => {
@@ -332,38 +365,33 @@ export default defineFacet((host) => {
 				.sort((a, b) => a.name.localeCompare(b.name)),
 		);
 		return {
-			variant: "owner",
-			members: {
-				env,
-				links: linksView,
-				guests: guestsView,
-				people: peopleView,
-				peopleUrl,
-				link: ({ mode, reset, remoteConfirmed }, ctx) =>
-					shares.link(
-						{ session, mode, reset: reset ?? false, ...(remoteConfirmed ? { remoteConfirmed } : {}) },
-						ctx,
-					),
-				share: ({ email, mode, remoteConfirmed }, ctx) =>
-					shares.share({ session, email, mode, ...(remoteConfirmed ? { remoteConfirmed } : {}) }, ctx),
-				remove: ({ guestId }, ctx) => shares.remove({ session, guestId }, ctx),
-			},
+			env,
+			links: linksView,
+			guests: guestsView,
+			people: peopleView,
+			peopleUrl,
+			link: ({ mode, reset, remoteConfirmed }, ctx) =>
+				shares.link({ session, mode, reset: reset ?? false, ...(remoteConfirmed ? { remoteConfirmed } : {}) }, ctx),
+			share: ({ email, mode, remoteConfirmed }, ctx) =>
+				shares.share({ session, email, mode, ...(remoteConfirmed ? { remoteConfirmed } : {}) }, ctx),
+			remove: ({ guestId }, ctx) => shares.remove({ session, guestId }, ctx),
 		};
 	});
 
 	contribute(host, "p2.sharing-http", (self) => {
 		const shares = self.get(Shares, {});
-		const server = self.get(Server, {});
 		const catalog = self.get(Catalog, {});
 		const joinPage = async (
 			request: IncomingMessage,
 			response: ServerResponse,
-			principal: P2Principal | undefined,
-			origin: RequestOrigin,
+			{ principal, origin }: { principal: P2Principal | undefined; origin: RequestOrigin },
 			ctx: Ctx,
 		): Promise<void> => {
 			const token = new URL(request.url ?? "/", "http://localhost").pathname.split("/")[2] ?? "";
-			const link = await shares.active({ token }, ctx);
+			// A guest Radius admitted joins the link its invite names, whatever the path says.
+			const link = origin.relayGuest
+				? await shares.invited({ id: origin.relayGuest.invite }, ctx)
+				: await shares.active({ token }, ctx);
 			if (!link) {
 				sendPage(request, response, 410, {
 					title: "Share ended",
@@ -372,13 +400,9 @@ export default defineFacet((host) => {
 				});
 				return;
 			}
-			// The owner, or a guest who already joined through this link, goes straight to the session. As in Pi Mobile,
-			// an owner only by its cookie (or relay): a cookieless loopback browser (a fresh profile opening the link) is
-			// not the device owner here, but someone joining.
-			const owner =
-				isOwner(principal) &&
-				(principal.access !== "local" || hasLoopbackCookie(request, origin.port, server.info.value.dataDir));
-			if (owner || (isGuest(principal) && principal.sessions[link.session] === link.mode)) {
+			// The owner, or a guest who already joined through this link, goes straight to the session; anyone else (a
+			// fresh browser profile on the host too) is someone joining.
+			if (isOwner(principal) || (isGuest(principal) && principal.sessions[link.session] === link.mode)) {
 				response.writeHead(303, { Location: `/s/${link.session}` });
 				response.end();
 				return;
@@ -417,6 +441,12 @@ export default defineFacet((host) => {
 				)
 					throw new JoinError("Invalid join");
 				const { token, name } = input as { token: string; name: string };
+				if (origin.relayGuest) {
+					const { invite, admission } = origin.relayGuest;
+					const joined = await shares.joinAdmission({ link: invite, admission, name }, ctx);
+					sendJson(response, 200, { session: joined.session });
+					return;
+				}
 				const cookie = cookieValue(request, cookieName(origin.port));
 				const joined = await shares.join({ token, name, ...(cookie ? { cookie } : {}) }, ctx);
 				sendJson(
@@ -436,17 +466,19 @@ export default defineFacet((host) => {
 				});
 			}
 		};
-		/** Through Radius, people are shared with by email and carry no cookie, so links do not apply there. */
+		/** Through Radius, people are shared with by email and carry no cookie; links reach them only as invites. */
 		const refuseRelayed = (request: IncomingMessage, response: ServerResponse): void => {
 			request.resume();
 			response.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
-			response.end("Share links do not work through Radius. Ask the owner to share the session with your email.\n");
+			response.end(
+				"This link does not work through Radius. Ask the owner for a new link or to share the session with your email.\n",
+			);
 		};
 		self.contribute(Routes, {
-			"GET /join/*": (request, response, { principal, origin }, ctx) =>
-				origin.relayUser ? refuseRelayed(request, response) : joinPage(request, response, principal, origin, ctx),
-			"HEAD /join/*": (request, response, { principal, origin }, ctx) =>
-				origin.relayUser ? refuseRelayed(request, response) : joinPage(request, response, principal, origin, ctx),
+			"GET /join/*": (request, response, access, ctx) =>
+				access.origin.relayUser ? refuseRelayed(request, response) : joinPage(request, response, access, ctx),
+			"HEAD /join/*": (request, response, access, ctx) =>
+				access.origin.relayUser ? refuseRelayed(request, response) : joinPage(request, response, access, ctx),
 			"POST /join": (request, response, { origin }, ctx) =>
 				origin.relayUser ? refuseRelayed(request, response) : join(request, response, origin, ctx),
 		});
@@ -454,6 +486,10 @@ export default defineFacet((host) => {
 			guest: async (request, origin, ctx) => {
 				if (origin.relayUser !== undefined)
 					return (await shares.authenticateEmail({ email: origin.relayUser.email }, ctx)) ?? undefined;
+				if (origin.relayGuest !== undefined)
+					return (
+						(await shares.authenticateAdmission({ admission: origin.relayGuest.admission }, ctx)) ?? undefined
+					);
 				const cookie = cookieValue(request, cookieName(origin.port));
 				return cookie === undefined ? undefined : ((await shares.authenticate({ cookie }, ctx)) ?? undefined);
 			},

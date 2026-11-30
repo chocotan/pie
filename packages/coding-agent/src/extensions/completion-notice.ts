@@ -41,7 +41,7 @@ export function renderCompletionNotice(
 					.filter(Boolean)
 					.join(" · ");
 				const label = `${theme.fg("muted", expanded ? "▾" : "▸")} ${theme.fg(notice.color, theme.bold(heading))}`;
-				const rows = new Text(label, 0, 0).render(inner);
+				const rows = [...new Text(label, 0, 0).render(inner)];
 				rows.push(...new Text(theme.bold(title), 0, 0).render(inner));
 				headingRows = rows.length;
 				if (hovered) rows.splice(0, rows.length, ...rows.map((line) => highlightHover(line)));

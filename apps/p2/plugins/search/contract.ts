@@ -66,6 +66,13 @@ const HistoryQuerySchema = obj({
 	limit: int({ minimum: 1, maximum: 20 }),
 });
 
+/** A session's index rebuild: running, or failed with why (kept until the next rebuild of that session). */
+export const RebuildSchema = union([
+	obj({ session: str(), phase: literal("running") }),
+	obj({ session: str(), phase: literal("failed"), error: str() }),
+]);
+export type Rebuild = Static<typeof RebuildSchema>;
+
 /** Root conversation entry IDs by session. */
 const EntryIdsSchema = record(num());
 
@@ -74,7 +81,8 @@ const EntryIdsSchema = record(num());
  * rebuildable: a schema change drops it, and workers catch up from their cursors (0) at their next start.
  */
 export const SearchIndex = local("p2.search-index", {
-	version: 1,
+	/** 2: `mentions`. Only the server's plugins hold it, and they reload with it: no `accepts`. */
+	version: 2,
 	params: {},
 	members: {
 		/** The entry ID up to which the chosen conversation is indexed (0: nothing). */
@@ -92,6 +100,15 @@ export const SearchIndex = local("p2.search-index", {
 		history: method(obj({ session: str(), ...propertiesOf(HistoryQuerySchema) }), HistoryHitsSchema),
 		/** Message matches among `sessions` (literal terms, all required). */
 		messages: method(obj({ query: str(), sessions: arr(str()) }), arr(MessageHitSchema)),
+		/**
+		 * The sessions with a message matching `query` (keywords as `ftsQuery` reads them, all required) at or after
+		 * `since`, each with the time of its latest one (rollups' `mentions`).
+		 */
+		mentions: method(obj({ query: str({ minLength: 1, maxLength: 500 }), since: opt(num()) }), record(num())),
+		/** The index rebuilds running or failed (a job each: they survive a server restart). */
+		rebuilds: arr(RebuildSchema),
+		/** Starts re-indexing `session` from the start (`Search.rebuildIndex`); refuses an unknown session. */
+		rebuild: method(obj({ session: str() })),
 	},
 });
 
@@ -101,38 +118,39 @@ export const SearchIndex = local("p2.search-index", {
  * committed it, and the cursor moves only after a whole range committed, so an interrupted scan is retried.
  */
 export const SearchFeed = remote("p2.search-feed", {
-	version: 1,
+	version: 2,
 	params: {},
 	hostAddress: serverHost,
-	variants: {
-		worker: {
-			methods: {
-				cursor: method(union([nul(), obj({ conversation: num() })]), num()),
-				index: method(BatchSchema),
-				/** Searches one of this worker's own conversations (the history tools); the session is the worker's. */
-				history: method(HistoryQuerySchema, HistoryHitsSchema),
-			},
-		},
+	methods: {
+		cursor: method(union([nul(), obj({ conversation: num() })]), num()),
+		index: method(BatchSchema),
+		/** Searches one of this worker's own conversations (the history tools); the session is the worker's. */
+		history: method(HistoryQuerySchema, HistoryHitsSchema),
 	},
 });
 
-/** Search over session titles, working directories and message text (owner only). */
+/**
+ * Search over session titles, working directories and message text (owner only). 2: `rebuildIndex` answers once the
+ * rebuild started (a job); `rebuilds` shows it running, and why it failed. 3: `sessions` limits a search to those
+ * sessions before ranking and the 41-hit limit (a sidebar list's own sessions). 4: a new base (grantable members
+ * replaced variants; older versions are refused, their pages reload).
+ */
 export const Search = remote("p2.search", {
-	version: 1,
+	version: 4,
 	params: {},
 	hostAddress: serverHost,
-	variants: {
-		owner: {
-			methods: {
-				search: method(QuerySchema, SearchResultsSchema),
-				/**
-				 * Re-indexes one session from the start (Pi Mobile's `rebuildIndex`): its worker stops, its index entries
-				 * go, and a fresh worker scans its history; an archived session's worker scans without resuming work and
-				 * stops again. Returns once the scan committed.
-				 */
-				rebuildIndex: method(obj({ session: str() })),
-			},
-		},
+	state: { rebuilds: arr(RebuildSchema) },
+	methods: {
+		search: method(
+			obj({ ...propertiesOf(QuerySchema), sessions: opt(arr(str({ maxLength: 64 }), { maxItems: 10_000 })) }),
+			SearchResultsSchema,
+		),
+		/**
+		 * Re-indexes one session from the start (Pi Mobile's `rebuildIndex`): its worker stops, its index entries
+		 * go, and a fresh worker scans its history; an archived session's worker scans without resuming work and
+		 * stops again.
+		 */
+		rebuildIndex: method(obj({ session: str() })),
 	},
 });
 
@@ -141,28 +159,20 @@ export const Search = remote("p2.search", {
  * has read (`reads`), on any device. A browser marks a session read when its root conversation is shown.
  */
 export const SessionReads = remote("p2.session-reads", {
-	version: 1,
+	version: 2,
 	params: {},
 	hostAddress: serverHost,
-	variants: {
-		owner: {
-			state: { answers: EntryIdsSchema, reads: EntryIdsSchema },
-			methods: { markRead: method(obj({ session: str(), through: num() })) },
-		},
-	},
+	state: { answers: EntryIdsSchema, reads: EntryIdsSchema },
+	methods: { markRead: method(obj({ session: str(), through: num() })) },
 });
 
 /** A session worker's indexer as the server's rebuild waits for it (the server's broker principal only). */
 export const IndexScan = remote("p2.search-index-scan", {
-	version: 1,
+	version: 2,
 	params: { session: param.str() },
 	hostAddress: sessionHost,
-	variants: {
-		server: {
-			methods: {
-				/** Resolves once this worker's indexer has completed its first full scan. */
-				scanned: method(),
-			},
-		},
+	methods: {
+		/** Resolves once this worker's indexer has completed its first full scan. */
+		scanned: method(),
 	},
 });

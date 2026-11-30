@@ -165,12 +165,13 @@ export class AssistantMessageComponent extends Container {
 		}
 	}
 
-	override render(width: number): string[] {
+	override render(width: number): readonly string[] {
 		return this.renderCache.render(String(width), () => this.buildLines(width));
 	}
 
 	private buildLines(width: number): string[] {
-		const lines = super.render(width);
+		// Container output is shared across frames; decorate a copy once per cache rebuild.
+		const lines = [...super.render(width)];
 		if (lines.length === 0) return lines;
 		if (!this.hasToolCalls) {
 			lines[0] = OSC133_ZONE_START + lines[0];

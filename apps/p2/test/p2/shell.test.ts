@@ -15,17 +15,18 @@ import {
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { BACKGROUND_CONTEXT, follow } from "@p2/app/v1";
-import { Chat, SHELL_BUSY } from "../../plugins/chat/contract.ts";
+import { CHAT_PARTICIPANT, Chat, SHELL_BUSY } from "../../plugins/chat/contract.ts";
 import chatWorker from "../../plugins/chat/worker.ts";
 import { WorkerModels } from "../../plugins/models/contract.ts";
 import { createP2Models } from "../../plugins/models/models.ts";
+import { StatusReport } from "../../plugins/status/contract.ts";
 import { type Host, Session } from "../../src/runtime/chord.ts";
 import { durableContext } from "../../src/runtime/durable.ts";
 import { SHELL_ENTRY, type ShellData, shellTail } from "../../src/runtime/shell.ts";
 import { type HarnessParts, type Liveness, SessionLocation } from "../../src/runtime/worker.ts";
 import { buildTranscript } from "../../src/web/transcript.ts";
 import { wholeView } from "../fixtures/whole-view.ts";
-import { expectChord, holdIn, testHost, until, workerFacet } from "./helpers.ts";
+import { expectChord, holdWith, testHost, until, workerFacet } from "./helpers.ts";
 
 const OWNER = { kind: "owner", access: "local" } as const;
 const ALICE = { kind: "guest", id: "alice", name: "Alice", home: "s1", sessions: { s1: "full" }, revision: 1 } as const;
@@ -60,9 +61,11 @@ async function shellHost() {
 					relocate: async () => {},
 				} as unknown as HarnessParts,
 				worker: {
-					// A running command is one active call (the worker stays up; a move or clone waits for it).
+					// Calls and running commands are active calls (a move or a clone waits for them).
 					liveness: {
-						add: () => {},
+						add: (kind: string, delta: number) => {
+							if (kind === "activeCalls") calls += delta;
+						},
 						call: async <T>(fn: () => Promise<T>) => {
 							calls++;
 							try {
@@ -79,6 +82,8 @@ async function shellHost() {
 			chatWorker,
 		],
 		stubs: [
+			// No server here: the worker's status pushes go nowhere.
+			[StatusReport, { push: async () => null }],
 			// No settings.json: the owner's entries carry the default name.
 			[WorkerModels, (_input, _principal, self) => ({ settings: self.state({}) })],
 		],
@@ -108,8 +113,7 @@ describe("user shell commands", () => {
 	it("`!` places the output in the context without a run; `!!` keeps it out", async (t) => {
 		const fixture = await shellHost();
 		t.after(() => fixture.close());
-		const owner = await holdIn(fixture.client(OWNER), Chat, where, "participant");
-		if (owner.variant !== "participant") return;
+		const owner = await holdWith(fixture.client(OWNER), Chat, where, ...CHAT_PARTICIPANT);
 		// A state's value is current while subscribed.
 		t.after(follow(owner.view, () => {}));
 		await owner.shell(
@@ -145,7 +149,8 @@ describe("user shell commands", () => {
 			{ command: "echo private", includeInContext: false, requestId: "2" },
 			BACKGROUND_CONTEXT,
 		);
-		assert.equal(typeof again.shellId, "string");
+		// The command's ID is the caller's request ID.
+		assert.equal(again.shellId, "2");
 		await new Promise((resolve) => setTimeout(resolve, 200));
 		assert.equal(shells(owner.view.value).length, 2);
 		// The web shows it as a plain notice: `$ command`, the output fenced, how it ended.
@@ -161,10 +166,10 @@ describe("user shell commands", () => {
 		const fixture = await shellHost();
 		t.after(() => fixture.close());
 		const [alice, owner, bob] = await Promise.all([
-			holdIn(fixture.client(ALICE), Chat, where, "participant"),
-			holdIn(fixture.client(OWNER), Chat, where, "participant"),
+			holdWith(fixture.client(ALICE), Chat, where, ...CHAT_PARTICIPANT),
+			holdWith(fixture.client(OWNER), Chat, where, ...CHAT_PARTICIPANT),
 			// View-only guests cannot run commands.
-			holdIn(fixture.client(BOB), Chat, where, "viewer"),
+			holdWith(fixture.client(BOB), Chat, where),
 		]);
 		const { shellId } = await alice.shell(
 			{
@@ -174,9 +179,11 @@ describe("user shell commands", () => {
 			},
 			BACKGROUND_CONTEXT,
 		);
-		// Everyone sees it run, with its output so far; it is one active call while it runs.
+		// Everyone sees it run, with its output so far. It is a job (the worker stays up) and one active call while it
+		// runs (a move or a clone waits for it).
 		const live = await until(bob.liveShell, (value) => Boolean(value?.running && value.output.includes("started")));
 		assert.deepEqual(live?.author, { kind: "guest", id: "alice", name: "Alice" });
+		assert.equal(fixture.host.activity.value.jobs, 1);
 		assert.equal(fixture.activeCalls(), 1);
 		await assert.rejects(
 			owner.shell({ command: "true", includeInContext: true, requestId: "b" }, BACKGROUND_CONTEXT),
@@ -190,7 +197,7 @@ describe("user shell commands", () => {
 		assert.doesNotMatch(cancelled?.data.output ?? "", /late/);
 		assert.deepEqual(cancelled?.data.author, { kind: "guest", id: "alice", name: "Alice" });
 		await until(owner.liveShell, (value) => value === null);
-		for (let i = 0; i < 50 && fixture.activeCalls(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+		await until(fixture.host.activity, (activity) => activity.jobs === 0);
 		assert.equal(fixture.activeCalls(), 0);
 		// Only its author or the owner cancels a running command.
 		const second = await owner.shell(

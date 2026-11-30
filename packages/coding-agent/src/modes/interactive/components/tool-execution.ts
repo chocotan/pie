@@ -374,14 +374,14 @@ export class ToolExecutionComponent extends Container {
 		return this.headerHovered ? highlightHover(line) : theme.bg(color, line);
 	}
 
-	override render(width: number): string[] {
+	override render(width: number): readonly string[] {
 		if (this.argsPending) this.updateDisplay();
 		// A running row animates (spinner, live timer), so only settled rows are cached.
 		if (this.isPartial) return this.buildLines(width);
-		return this.renderCache.render(`${width}|${this.headerHovered ? 1 : 0}`, () => this.buildLines(width));
+		return this.renderCache.render(`${width}|${this.headerHovered ? 1 : 0}`, () => [...this.buildLines(width)]);
 	}
 
-	private buildLines(width: number): string[] {
+	private buildLines(width: number): readonly string[] {
 		if (this.hideComponent) return [];
 		if (
 			this.getRenderShell() === "self" &&

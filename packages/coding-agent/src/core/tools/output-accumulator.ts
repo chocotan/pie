@@ -1,6 +1,5 @@
-import { rmSync, type WriteStream } from "node:fs";
 import { open } from "node:fs/promises";
-import { createOutputFileStream } from "../../utils/output-files.ts";
+import { createOutputFileStream, type OutputFileResult, type OutputFileStream } from "../../utils/output-files.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type TruncationResult, truncateTail } from "./truncate.ts";
 
 export interface OutputAccumulatorOptions {
@@ -12,7 +11,8 @@ export interface OutputAccumulatorOptions {
 export interface OutputSnapshot {
 	content: string;
 	truncation: TruncationResult;
-	fullOutputPath?: string;
+	/** Set once the full output goes to a file. While output streams in, `saved` means the file is being written. */
+	fullOutputFile?: OutputFileResult;
 }
 
 export interface FullOutput {
@@ -51,9 +51,7 @@ export class OutputAccumulator {
 	private hasOpenLine = false;
 	private finished = false;
 
-	private tempFilePath: string | undefined;
-	private tempFileStream: WriteStream | undefined;
-	private tempFileFailed = false;
+	private tempFile: OutputFileStream | undefined;
 
 	constructor(options: OutputAccumulatorOptions = {}) {
 		this.maxLines = options.maxLines ?? DEFAULT_MAX_LINES;
@@ -70,9 +68,8 @@ export class OutputAccumulator {
 		this.totalRawBytes += data.length;
 		this.appendDecodedText(this.decoder.decode(data, { stream: true }));
 
-		if (this.tempFileStream || this.shouldUseTempFile()) {
-			this.ensureTempFile();
-			this.tempFileStream?.write(data);
+		if (this.tempFile || this.shouldUseTempFile()) {
+			this.ensureTempFile().write(data);
 		} else if (data.length > 0) {
 			this.rawChunks.push(data);
 		}
@@ -90,7 +87,7 @@ export class OutputAccumulator {
 	}
 
 	snapshot(options: { persistIfTruncated?: boolean } = {}): OutputSnapshot {
-		const tailTruncation = truncateTail(this.getSnapshotText(), {
+		const tailTruncation = truncateTail(this.getRetainedText(), {
 			maxLines: this.maxLines,
 			maxBytes: this.maxBytes,
 		});
@@ -112,46 +109,30 @@ export class OutputAccumulator {
 			this.ensureTempFile();
 		}
 
-		return {
-			content: truncation.content,
-			truncation,
-			fullOutputPath: this.tempFileFailed ? undefined : this.tempFilePath,
-		};
+		return { content: truncation.content, truncation, fullOutputFile: this.tempFile?.result };
 	}
 
+	/** Flush and close the temp file. Never rejects: a failed file shows up as `failed` in later snapshots. */
 	async closeTempFile(): Promise<void> {
-		const stream = this.tempFileStream;
-		if (!stream) {
-			return;
-		}
-
-		this.tempFileStream = undefined;
-
-		await new Promise<void>((resolve) => {
-			const done = () => {
-				stream.off("finish", done);
-				stream.off("error", done);
-				resolve();
-			};
-			stream.once("finish", done);
-			stream.once("error", done);
-			stream.end();
-		});
+		await this.tempFile?.close();
 	}
 
 	/**
 	 * The complete output, for callers that can take more than the display snapshot. Call after
 	 * `finish()` and `closeTempFile()`. Output longer than `maxBytes` raw bytes keeps its first and
-	 * last `maxBytes / 2` bytes around an omission marker.
+	 * last `maxBytes / 2` bytes around an omission marker. When the temp file could not be saved, only
+	 * the retained tail is left: up to its last `maxBytes` bytes, behind the same marker when output is
+	 * missing.
 	 */
 	async readFullOutput(maxBytes: number): Promise<FullOutput> {
-		if (this.tempFileFailed) {
-			return { content: "[full output unavailable: temporary output file could not be written]", truncated: true };
-		}
-		if (!this.tempFilePath) {
+		const fullOutputFile = this.tempFile?.result;
+		if (!fullOutputFile) {
 			return { content: new TextDecoder().decode(Buffer.concat(this.rawChunks)), truncated: false };
 		}
-		const file = await open(this.tempFilePath, "r");
+		if (fullOutputFile.kind === "failed") {
+			return this.readRetainedOutput(maxBytes);
+		}
+		const file = await open(fullOutputFile.path, "r");
 		try {
 			const size = (await file.stat()).size;
 			if (size <= maxBytes) {
@@ -228,6 +209,32 @@ export class OutputAccumulator {
 		this.tailBytes = byteLength(this.tailText);
 	}
 
+	/**
+	 * The retained tail, for display and as the fallback of `readFullOutput()`. Clipping drops the partial
+	 * first line of the tail. When the tail is only the end of one over-long line (plus blank lines),
+	 * nothing is left, so it keeps the end of that line instead.
+	 */
+	private getRetainedText(): string {
+		const clippedText = this.getSnapshotText();
+		return clippedText.trim().length === 0 ? this.tailText : clippedText;
+	}
+
+	/** The retained tail within `maxBytes`, marked as truncated only when output is missing. */
+	private readRetainedOutput(maxBytes: number): FullOutput {
+		let bytes = Buffer.from(this.getRetainedText(), "utf-8");
+		if (bytes.length > maxBytes) {
+			let start = bytes.length - maxBytes;
+			while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++;
+			bytes = bytes.subarray(start);
+		}
+		const tail = bytes.toString("utf-8");
+		const omitted = this.totalDecodedBytes - bytes.length;
+		if (omitted === 0) {
+			return { content: tail, truncated: false };
+		}
+		return { content: `[... ${omitted} bytes omitted ...]\n\n${tail}`, truncated: true };
+	}
+
 	private getSnapshotText(): string {
 		if (this.tailStartsAtLineBoundary) {
 			return this.tailText;
@@ -243,43 +250,16 @@ export class OutputAccumulator {
 		);
 	}
 
-	private ensureTempFile(): void {
-		if (this.tempFilePath || this.tempFileFailed) {
-			return;
+	private ensureTempFile(): OutputFileStream {
+		if (this.tempFile) {
+			return this.tempFile;
 		}
-		let path: string;
-		let stream: WriteStream;
-		try {
-			({ path, stream } = createOutputFileStream(this.tempFilePrefix, ".log"));
-		} catch {
-			this.tempFileFailed = true;
-			this.rawChunks = [];
-			return;
-		}
-		this.tempFilePath = path;
-		this.tempFileStream = stream;
-		let opened = false;
-		stream.once("open", () => {
-			opened = true;
-		});
-		// Losing the full-output file must not kill the session: drop it and
-		// keep the bounded tail that is already in memory.
-		stream.on("error", () => {
-			if (this.tempFileFailed) return;
-			this.tempFileFailed = true;
-			this.tempFileStream = undefined;
-			this.tempFilePath = undefined;
-			// A failed open (for example EEXIST) did not create this path.
-			if (opened) {
-				try {
-					rmSync(path, { force: true });
-				} catch {}
-			}
-			stream.destroy();
-		});
+		const tempFile = createOutputFileStream(this.tempFilePrefix, ".log");
+		this.tempFile = tempFile;
 		for (const chunk of this.rawChunks) {
-			stream.write(chunk);
+			tempFile.write(chunk);
 		}
 		this.rawChunks = [];
+		return tempFile;
 	}
 }

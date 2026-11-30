@@ -160,6 +160,14 @@ Pie runs with the permissions of the user and process that launched it. Project 
 
 Review [Security](packages/coding-agent/docs/security.md) and [Containerization](packages/coding-agent/docs/containerization.md) before running untrusted code or unattended automation. Containerization examples may use upstream command names; adapt them to the Pie checkout or local installation you actually run.
 
+Pie does not include a built-in permission system for restricting filesystem, process, network, or credential access. For stronger boundaries, the containerization guide covers:
+
+- **Gondolin extension**: keep Pie and provider authentication on the host while routing built-in tools and `!` commands into a local Linux micro-VM.
+- **Plain Docker**: run the whole Pie process in a local container.
+- **OpenShell**: run the whole Pie process in a policy-controlled sandbox.
+
+Upstream's longer-term plans are tracked in [Pi RFCs](https://rfc.earendil.com/keyword/pi).
+
 ## Development
 
 ```bash
