@@ -9,6 +9,7 @@ import {
 	readTaskLogs,
 	sortBackgroundTasks,
 } from "../src/extensions/background/registry.ts";
+import * as childProcess from "../src/utils/child-process.ts";
 
 let directory: string;
 const registries: BackgroundRegistry[] = [];
@@ -63,6 +64,54 @@ describe("sortBackgroundTasks", () => {
 });
 
 describe("BackgroundRegistry", () => {
+	it("caps stall notices per job without resetting on output or suppressing completion", async () => {
+		vi.useFakeTimers();
+		const onStall = vi.fn<(task: BackgroundTask, idleSeconds: number) => void>();
+		const onCompletion = vi.fn();
+		const spawn = vi.spyOn(childProcess, "spawnProcess");
+		const owner = registry({ onStall, onCompletion });
+		const fiveMinutes = 5 * 60 * 1000;
+		try {
+			const task = await owner.start("setInterval(() => {}, 1000)", directory, shell, {
+				name: "Silent",
+				timeoutSeconds: 0,
+			});
+			const child = spawn.mock.results[0].value;
+			vi.advanceTimersByTime(fiveMinutes * 2);
+			expect(onStall.mock.calls.map(([task, seconds]) => [task.id, seconds])).toEqual([
+				[task.id, 300],
+				[task.id, 600],
+			]);
+			child.stdout?.emit("data", Buffer.from("progress"));
+			vi.advanceTimersByTime(fiveMinutes * 3);
+			expect(onStall.mock.calls.map(([task, seconds]) => [task.id, seconds])).toEqual([
+				[task.id, 300],
+				[task.id, 600],
+				[task.id, 300],
+				[task.id, 600],
+			]);
+			child.stderr?.emit("data", Buffer.from("more progress"));
+			vi.advanceTimersByTime(fiveMinutes * 10);
+			expect(onStall).toHaveBeenCalledTimes(4);
+			expect(owner.resolve(task.id).status).toBe("running");
+
+			const next = await owner.start("setInterval(() => {}, 1000)", directory, shell, {
+				name: "Another silent job",
+				timeoutSeconds: 0,
+			});
+			vi.advanceTimersByTime(fiveMinutes);
+			expect(onStall).toHaveBeenCalledTimes(5);
+			expect(onStall).toHaveBeenLastCalledWith(expect.objectContaining({ id: next.id }), 300);
+
+			vi.useRealTimers();
+			const settled = await owner.stop(task.id);
+			expect(settled.status).toBe("killed");
+			expect(onCompletion).toHaveBeenCalledExactlyOnceWith(settled);
+		} finally {
+			spawn.mockRestore();
+			vi.useRealTimers();
+		}
+	});
 	it("captures both streams and closes output and metadata before notifying exactly once", async () => {
 		const completion = vi.fn();
 		const owner = registry({ onCompletion: completion });

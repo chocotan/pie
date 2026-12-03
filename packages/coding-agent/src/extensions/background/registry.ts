@@ -189,9 +189,12 @@ export class BackgroundRegistry {
 			const owned = run;
 			const { onStall } = this.options;
 			if (onStall) {
+				let stallNotices = 0;
 				owned.progress = monitorWorkProgress(
 					(idleSeconds) => {
 						if (this.closing) return;
+						stallNotices++;
+						if (stallNotices === 4) owned.progress?.stop();
 						try {
 							onStall({ ...task }, idleSeconds);
 						} catch (error) {

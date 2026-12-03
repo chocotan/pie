@@ -29,7 +29,7 @@
 - Todo and Subagents sort running work first and completed work last, show at most five entries, and remove the oldest successful completions above ten records while preserving unfinished work.
 - Background job and subagent lists show running work first and sort each group by start time, newest first. This order applies to both panels, `/jobs`, `/agents`, `bg_status`, and `list_subagents`.
 - The default model prompt asks Pie to recognize substantial multi-step goals, track their tasks and dependencies, and delegate suitable independent work. Each goal round tells the model to take clear, authorized next steps and mark the goal complete after verifying the outcome.
-- Background shell jobs now send a notice every five minutes without output until they produce output or finish.
+- Background shell jobs now send a notice every five minutes without output, up to four notices per job. New output restarts the countdown without resetting the notice count; the job and its completion notification are unaffected by the cap.
 - Compaction summaries now include how long they took.
 - Tool and thinking headers, user messages, and subagent rows show their time on the right edge (`HH:MM` today, `Nh ago`/`Nd ago` earlier); subagent panel rows and details pair the start time with the elapsed time.
 - Changed thinking and tool rows: a thought stays collapsed with a one-line preview of its latest content while it streams, one click anywhere in an expanded tool or thought collapses it while a drag still selects text, and user messages, assistant messages, thinking headers, and tool headers show when they happened (`HH:MM` for today, `Nh ago` or `Nd ago` for earlier days).

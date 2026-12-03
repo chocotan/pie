@@ -128,7 +128,7 @@ describe("background extension tool integration", () => {
 		expect(JSON.stringify(getToolResult(harness, "bg_logs").content)).toContain("fixture stderr");
 	});
 	it.skipIf(process.platform === "win32")(
-		"wakes the parent every five minutes while a background job stays silent",
+		"wakes the parent at most four times while a background job stays silent",
 		async () => {
 			vi.useFakeTimers();
 			harness = await createHarness({ extensionFactories: [createBackgroundExtension({ agentDir: directory })] });
@@ -138,7 +138,7 @@ describe("background extension tool integration", () => {
 					fauxToolCall("bg_run", {
 						command: `exec ${JSON.stringify(process.execPath)} -e 'setInterval(() => {}, 1000)'`,
 						name: "Silent job",
-						timeoutSeconds: 900,
+						timeoutSeconds: 0,
 					}),
 					{ stopReason: "toolUse" },
 				),
@@ -158,6 +158,8 @@ describe("background extension tool integration", () => {
 					expect(text).toContain(`Background job ${id} has produced no stdout or stderr for 600 seconds`);
 					return fauxAssistantMessage("Parent saw the second notice");
 				},
+				fauxAssistantMessage("Parent saw the third notice"),
+				fauxAssistantMessage("Parent saw the fourth notice"),
 			]);
 			await vi.advanceTimersByTimeAsync(299_999);
 			expect(harness.session.getLastAssistantText()).toBe("Parent is idle");
@@ -171,6 +173,18 @@ describe("background extension tool integration", () => {
 			expect(
 				harness.session.messages.filter((m) => m.role === "custom" && m.customType === "pie.background-stalled"),
 			).toHaveLength(2);
+			await vi.advanceTimersByTimeAsync(600_000);
+			await harness.session.waitForIdle();
+			expect(harness.session.getLastAssistantText()).toBe("Parent saw the fourth notice");
+			expect(
+				harness.session.messages.filter((m) => m.role === "custom" && m.customType === "pie.background-stalled"),
+			).toHaveLength(4);
+			await vi.advanceTimersByTimeAsync(3_600_000);
+			await harness.session.waitForIdle();
+			expect(
+				harness.session.messages.filter((m) => m.role === "custom" && m.customType === "pie.background-stalled"),
+			).toHaveLength(4);
+			expect(harness.session.getLastAssistantText()).toBe("Parent saw the fourth notice");
 		},
 	);
 	it.skipIf(process.platform === "win32")(
