@@ -8,106 +8,11 @@ import {
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
-import { ActivityDot } from "../../modes/interactive/components/activity-dot.ts";
 import { highlightHover } from "../../modes/interactive/components/hover-style.ts";
 import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
 import { ToolTranscriptContainer } from "../../modes/interactive/components/tool-transcript.ts";
 import { theme } from "../../modes/interactive/theme/theme.ts";
-import { type BackgroundTask, readTaskLogs, sortBackgroundTasks } from "./registry.ts";
-
-export class BackgroundPanel implements Component {
-	private readonly ui: TUI;
-	private readonly tasks: () => BackgroundTask[];
-	private readonly open: (task: BackgroundTask) => void;
-	private readonly more: () => void;
-	private readonly close: () => void;
-	private rows: Array<BackgroundTask | undefined> = [];
-	private width = 0;
-	private hovered?: number;
-	private spinner?: ActivityDot;
-	constructor(
-		ui: TUI,
-		tasks: () => BackgroundTask[],
-		open: (task: BackgroundTask) => void,
-		more: () => void,
-		close: () => void,
-	) {
-		this.ui = ui;
-		this.tasks = tasks;
-		this.open = open;
-		this.more = more;
-		this.close = close;
-	}
-	invalidate(): void {}
-	dispose(): void {
-		this.spinner?.dispose();
-		this.spinner = undefined;
-	}
-	render(width: number): string[] {
-		this.width = width;
-		this.rows = [];
-		const tasks = sortBackgroundTasks(this.tasks());
-		if (!tasks.length || width < 1) {
-			this.dispose();
-			return [];
-		}
-		const count = Math.min(5, tasks.length, Math.max(1, Math.floor(this.ui.terminal.rows * 0.35) - 3));
-		const visible = tasks.slice(0, count);
-		if (!visible.some((task) => task.status === "running")) this.dispose();
-		const title = truncateToWidth("Background", Math.max(0, width - 8), "…");
-		const close = this.hovered === 0 ? highlightHover("[x]") : "[x]";
-		const lines = [
-			`╭ ${theme.fg("accent", theme.bold(title))}${" ".repeat(Math.max(0, width - visibleWidth(title) - 7))}${close} ╮`,
-		];
-		const inner = Math.max(0, width - 4);
-		for (const task of visible) {
-			const color = task.status === "completed" ? "success" : task.status === "failed" ? "error" : "muted";
-			let icon = theme.fg(color, "●");
-			if (task.status === "running") {
-				this.spinner ??= new ActivityDot(this.ui);
-				icon = this.spinner.renderDot();
-			}
-			const elapsed = ` ${Math.max(0, Math.floor(((task.finishedAt ?? Date.now()) - task.startedAt) / 1000))}s`;
-			const description = truncateToWidth(
-				task.description || task.name,
-				Math.max(0, inner - elapsed.length - 2),
-				"…",
-			);
-			const text = truncateToWidth(`${icon} ${theme.bold(description)}${theme.fg("muted", elapsed)}`, inner, "");
-			lines.push(`│ ${text}${" ".repeat(Math.max(0, inner - visibleWidth(text)))} │`);
-			this.rows.push(task);
-		}
-		if (tasks.length > count) {
-			const text = truncateToWidth(theme.fg("muted", `+${tasks.length - count} hidden · view all`), inner, "…");
-			lines.push(`│ ${text}${" ".repeat(Math.max(0, inner - visibleWidth(text)))} │`);
-			this.rows.push(undefined);
-		}
-		lines.push(`╰${"─".repeat(Math.max(0, width - 2))}╯`);
-		return lines.map((line, row) =>
-			truncateToWidth(row > 0 && row === this.hovered ? highlightHover(line) : line, width, ""),
-		);
-	}
-	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-		const close = event.y === 0 && event.x >= Math.max(0, this.width - 6);
-		const item = event.y > 0 && event.y <= this.rows.length;
-		if (event.type === "move" || event.type === "leave") {
-			const hovered = event.type === "move" && event.button === "none" && (close || item) ? event.y : undefined;
-			const changed = hovered !== this.hovered;
-			this.hovered = hovered;
-			return hovered !== undefined || changed ? { handled: true, render: changed } : undefined;
-		}
-		if (event.button !== "left" || (!close && !item)) return undefined;
-		if (event.type === "press") return { handled: true, render: false };
-		if (event.type !== "click") return undefined;
-		if (close) this.close();
-		else {
-			const task = this.rows[event.y - 1];
-			if (task) this.open(task);
-			else this.more();
-		}
-		return { handled: true };
-	}
-}
+import { type BackgroundTask, readTaskLogs } from "./registry.ts";
 
 /** Focus is captured only by the explicit detail overlay, and restored by ui.custom on close. */
 export class BackgroundDetailView implements Component {

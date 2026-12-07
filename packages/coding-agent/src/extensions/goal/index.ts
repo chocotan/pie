@@ -13,6 +13,7 @@ import { SUBAGENT_ENTRY } from "../subagents/index.ts";
 import { readTaskState, sortTasks, type TaskRecord } from "../tasks/index.ts";
 
 export const GOAL_STATE_ENTRY = "pie.goal";
+export const GOAL_CHANGED_EVENT = "pie.goal-changed";
 export const GOAL_ROUND_MESSAGE = "pie.goal-round";
 const GOAL_STATUS_MESSAGE = "pie.goal-status";
 const DEFAULT_MAX_ROUNDS = 64;
@@ -31,7 +32,10 @@ export type GoalRecord = Static<typeof goalSchema>;
 
 /** Latest goal on the active branch, or null when none is set. */
 export function readGoalState(manager: ReadonlySessionManager): GoalRecord | null {
-	const entry = manager.getBranch().findLast((item) => item.type === "custom" && item.customType === GOAL_STATE_ENTRY);
+	let entry = manager.getLeafEntry();
+	while (entry && (entry.type !== "custom" || entry.customType !== GOAL_STATE_ENTRY)) {
+		entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined;
+	}
 	if (!entry || entry.type !== "custom") return null;
 	if (!validateState.Check(entry.data)) throw new Error("Invalid saved goal state");
 	return structuredClone(entry.data).goal;
@@ -109,7 +113,10 @@ export default function goalPlugin(pi: ExtensionAPI): void {
 	// Continuation is process-local: a resumed or forked session waits for the user.
 	let armed = false;
 	let backgroundRunning = 0;
-	const save = (goal: GoalRecord | null) => pi.appendEntry(GOAL_STATE_ENTRY, { goal });
+	const save = (goal: GoalRecord | null) => {
+		pi.appendEntry(GOAL_STATE_ENTRY, { goal });
+		pi.events.emit(GOAL_CHANGED_EVENT, { goal });
+	};
 	const result = (value: unknown) => ({
 		content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
 		details: value,

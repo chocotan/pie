@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EventBus } from "../../src/core/event-bus.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { BACKGROUND_ACTIVITY_EVENT } from "../../src/extensions/background/registry.ts";
-import goalPlugin, { GOAL_STATE_ENTRY, readGoalState } from "../../src/extensions/goal/index.ts";
+import goalPlugin, { GOAL_CHANGED_EVENT, GOAL_STATE_ENTRY, readGoalState } from "../../src/extensions/goal/index.ts";
 import { createSubagentsExtension, SUBAGENT_ENTRY } from "../../src/extensions/subagents/index.ts";
 import tasksPlugin, { readTaskState } from "../../src/extensions/tasks/index.ts";
 import { createHarness, getAssistantTexts, type Harness } from "./harness.ts";
@@ -38,16 +38,27 @@ describe("goal extension", () => {
 		const first = manager.appendCustomEntry(GOAL_STATE_ENTRY, { goal: goal() });
 		manager.appendCustomEntry(GOAL_STATE_ENTRY, { goal: goal("complete") });
 		manager.branch(first);
+		const branch = vi.spyOn(manager, "getBranch");
 		const state = readGoalState(manager);
 		expect(state?.status).toBe("active");
 		if (!state) throw new Error("expected a goal");
 		state.objective = "Changed";
 		expect(readGoalState(manager)?.objective).toBe("Ship the release");
 		expect(readGoalState(SessionManager.inMemory())).toBeNull();
+		expect(branch).not.toHaveBeenCalled();
 	});
 
 	it("sets one goal, refuses completion while tasks are open, and clears it", async () => {
-		const harness = await setup([goalPlugin, tasksPlugin]);
+		let events!: EventBus;
+		const harness = await setup([
+			(pi) => {
+				events = pi.events;
+				goalPlugin(pi);
+			},
+			tasksPlugin,
+		]);
+		const saved: Array<ReturnType<typeof readGoalState>> = [];
+		events.on(GOAL_CHANGED_EVENT, () => saved.push(readGoalState(harness.sessionManager)));
 		const ctx = toolContext(harness);
 		await tool(harness, "GoalSet").execute("set", { objective: "Ship it", maxRounds: 2 }, undefined, undefined, ctx);
 		expect(readGoalState(harness.sessionManager)).toMatchObject({
@@ -85,6 +96,8 @@ describe("goal extension", () => {
 
 		await tool(harness, "GoalUpdate").execute("clear", { action: "clear" }, undefined, undefined, ctx);
 		expect(readGoalState(harness.sessionManager)).toBeNull();
+		expect(saved.map((goal) => goal?.status ?? null)).toEqual(["active", "complete", null]);
+		expect(saved[0]).toMatchObject({ objective: "Ship it", maxRounds: 2 });
 	});
 
 	it("guides the parent to set goals and delegate tasks without giving children orchestration tools", async () => {

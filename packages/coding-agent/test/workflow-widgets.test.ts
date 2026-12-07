@@ -1,9 +1,10 @@
 import { type TUI, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import type { BackgroundTask } from "../src/extensions/background/registry.ts";
 import type { SubagentRecord } from "../src/extensions/subagents/index.ts";
-import { SubagentPanel } from "../src/extensions/subagents/panel.ts";
 import type { TaskRecord, TaskState } from "../src/extensions/tasks/index.ts";
 import { TaskDetailView, TodoPanel } from "../src/extensions/tasks/view.ts";
+import { type WorkItem, WorkPanel } from "../src/extensions/work-panel.ts";
 import { formatMessageTime } from "../src/modes/interactive/components/message-time.ts";
 import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
@@ -21,6 +22,13 @@ const mouse = (x: number, y: number): TuiMouseEvent => ({
 	alt: false,
 	ctrl: false,
 	clickCount: 1,
+});
+
+const agentItem = (record: SubagentRecord): WorkItem => ({
+	kind: "agent",
+	record,
+	open: vi.fn(),
+	select: vi.fn(),
 });
 
 describe("workflow floating and inline widgets", () => {
@@ -154,7 +162,7 @@ describe("workflow floating and inline widgets", () => {
 			}
 		},
 	);
-	it.each([4, 5, 6, 10, 20])("caps subagent rows at five with a working overflow entrance (%s total)", (total) => {
+	it.each([4, 5, 6, 10, 20])("caps work rows at five with a working overflow entrance (%s total)", (total) => {
 		const records: SubagentRecord[] = Array.from({ length: total }, (_, index) => ({
 			id: String(index),
 			agent: "worker",
@@ -167,26 +175,26 @@ describe("workflow floating and inline widgets", () => {
 			finishedAt: index + 1000,
 			output: "",
 		}));
-		const open = vi.fn();
+		const items = records.map(agentItem);
 		const more = vi.fn();
-		const panel = new SubagentPanel(
+		const panel = new WorkPanel(
 			{ terminal: { rows: 40 }, requestRender: vi.fn() } as unknown as TUI,
-			records,
-			open,
+			items,
 			more,
 			vi.fn(),
 		);
 		const rows = panel.render(80).map(stripAnsi);
 		const visible = Math.min(5, total);
-		expect(rows[0]).toContain(`${visible}/${total}`);
-		expect(rows.filter((line) => line.includes("●"))).toHaveLength(visible);
+		expect(rows[0]).toContain(`Background · ${visible}/${total}`);
+		expect(rows.filter((line) => line.includes("● Agent"))).toHaveLength(visible);
 		panel.handleMouse(mouse(3, visible));
-		expect(open).toHaveBeenCalledWith(records[total - visible]);
+		expect(items[total - visible].open).toHaveBeenCalledExactlyOnceWith();
+		expect(items[total - visible].select).not.toHaveBeenCalled();
 		if (total > visible) {
 			const row = rows.findIndex((line) => line.includes(`+${total - visible} hidden`));
 			expect(row).toBe(visible + 1);
 			panel.handleMouse(mouse(3, row));
-			expect(more).toHaveBeenCalledOnce();
+			expect(more).toHaveBeenCalledExactlyOnceWith([...items].reverse());
 		}
 		panel.dispose();
 	});
@@ -205,10 +213,9 @@ describe("workflow floating and inline widgets", () => {
 			finishedAt: now,
 			output: "",
 		};
-		const panel = new SubagentPanel(
+		const panel = new WorkPanel(
 			{ terminal: { rows: 40 }, requestRender: vi.fn() } as unknown as TUI,
-			[record],
-			vi.fn(),
+			[agentItem(record)],
 			vi.fn(),
 			vi.fn(),
 		);
@@ -250,7 +257,7 @@ describe("workflow floating and inline widgets", () => {
 			expect(more).toHaveBeenCalledOnce();
 		}
 	});
-	it("keeps task status order and running-first, newest-first subagent order below the limit", () => {
+	it("keeps task status order and newest-first work order regardless of status below the limit", () => {
 		const ui = { terminal: { rows: 40 }, requestRender: vi.fn() } as unknown as TUI;
 		const state: TaskState = {
 			nextId: 4,
@@ -282,21 +289,22 @@ describe("workflow floating and inline widgets", () => {
 			startedAt: index,
 			output: "",
 		}));
-		const open = vi.fn();
-		const agents = new SubagentPanel(ui, records, open, vi.fn(), vi.fn());
+		const items = records.map(agentItem);
+		const panel = new WorkPanel(ui, items, vi.fn(), vi.fn());
 		try {
-			const rows = agents.render(80).map(stripAnsi);
-			expect(rows[1]).toContain("running");
-			expect(rows[2]).toContain("error");
-			expect(rows[3]).toContain("queued");
-			expect(rows[4]).toContain("completed");
-			agents.handleMouse(mouse(3, 1));
-			expect(open).toHaveBeenCalledWith(records[2]);
+			const rows = panel.render(80).map(stripAnsi);
+			expect(rows[1]).toContain("Agent error");
+			expect(rows[2]).toContain("Agent running");
+			expect(rows[3]).toContain("Agent queued");
+			expect(rows[4]).toContain("Agent completed");
+			panel.handleMouse(mouse(3, 1));
+			expect(items[3].open).toHaveBeenCalledExactlyOnceWith();
+			expect(items[3].select).not.toHaveBeenCalled();
 		} finally {
-			agents.dispose();
+			panel.dispose();
 		}
 	});
-	it("animates queued and running subagents, then stops on a settled status", () => {
+	it("animates queued and running agents, then stops on a settled status or disposal", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(0);
 		const requestRender = vi.fn();
@@ -311,10 +319,9 @@ describe("workflow floating and inline widgets", () => {
 			startedAt: 0,
 			output: "",
 		};
-		const panel = new SubagentPanel(
+		const panel = new WorkPanel(
 			{ terminal: { rows: 24 }, requestRender } as unknown as TUI,
-			[record],
-			vi.fn(),
+			[agentItem(record)],
 			vi.fn(),
 			vi.fn(),
 		);
@@ -328,17 +335,22 @@ describe("workflow floating and inline widgets", () => {
 			expect(stripAnsi(panel.render(80)[1])).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
 			record.status = "completed";
 			record.finishedAt = 80;
-			expect(stripAnsi(panel.render(80)[1])).toContain("● Check disk");
+			expect(stripAnsi(panel.render(80)[1])).toContain("● Agent Check disk");
 			expect(panel.render(80)[1]).toContain(theme.getFgAnsi("success"));
 			expect(vi.getTimerCount()).toBe(0);
 			record.status = "error";
 			expect(panel.render(80)[1]).toContain(theme.getFgAnsi("error"));
+			record.status = "running";
+			panel.render(80);
+			expect(vi.getTimerCount()).toBe(1);
+			panel.dispose();
+			expect(vi.getTimerCount()).toBe(0);
 		} finally {
 			panel.dispose();
 			vi.useRealTimers();
 		}
 	});
-	it("renders subagents on separate rows with direct clicks and a visible overflow entrance", () => {
+	it("renders mixed work on separate rows with direct clicks and a visible overflow entrance", () => {
 		const record: SubagentRecord = {
 			id: "1",
 			agent: "worker",
@@ -353,58 +365,84 @@ describe("workflow floating and inline widgets", () => {
 			turns: 3,
 			maxTurns: 30,
 		};
-		const open = vi.fn();
+		const item = agentItem(record);
 		const more = vi.fn();
 		const ui = { terminal: { rows: 24 }, requestRender: vi.fn() } as unknown as TUI;
 		const close = vi.fn();
-		const panel = new SubagentPanel(
+		const panel = new WorkPanel(
 			ui,
-			[record, { ...record, id: "2", description: "Verify terminal layout", startedAt: 1 }],
-			open,
+			[item, agentItem({ ...record, id: "2", description: "Verify terminal layout", startedAt: 1 })],
 			more,
 			close,
 		);
 		const rows = panel.render(80).map(stripAnsi);
-		expect(rows[1]).toContain("Verify terminal layout");
-		expect(rows[2]).toContain("Review tool titles");
+		expect(rows[1]).toContain("Agent Verify terminal layout");
+		expect(rows[2]).toContain("● Agent Review tool titles");
 		expect(rows[2]).toContain("4s");
 		expect(rows[2]).toContain(`Review tool titles 3/30 ${formatMessageTime(record.startedAt)} · 4s`);
 		panel.handleMouse(mouse(3, 2));
-		expect(open).toHaveBeenCalledWith(record);
+		expect(item.open).toHaveBeenCalledExactlyOnceWith();
+		expect(item.select).not.toHaveBeenCalled();
 		panel.handleMouse(mouse(76, 0));
 		expect(close).toHaveBeenCalledOnce();
-		const mixed = new SubagentPanel(
-			ui,
-			[
-				...Array.from({ length: 4 }, (_, index) => ({
+		panel.dispose();
+		const shell: BackgroundTask = {
+			id: "build",
+			name: "Raw build command",
+			description: "Verify build",
+			command: "fixture command",
+			cwd: "/fixture",
+			shell: "bash",
+			status: "completed",
+			startedAt: 6000,
+			finishedAt: 10000,
+			outputPath: "",
+			bytesWritten: 0,
+			notifyOnCompletion: true,
+			triggerOnCompletion: true,
+		};
+		const shellItem: WorkItem = { kind: "shell", record: shell, open: vi.fn(), select: vi.fn() };
+		const mixedItems: WorkItem[] = [
+			...Array.from({ length: 4 }, (_, index) =>
+				agentItem({
 					...record,
 					id: `done-${index}`,
 					description: `Done ${index}`,
-				})),
-				...Array.from({ length: 3 }, (_, index) => ({
+					startedAt: index * 1000,
+				}),
+			),
+			...Array.from({ length: 2 }, (_, index) =>
+				agentItem({
 					...record,
 					id: `run-${index}`,
 					description: `Running ${index}`,
-					status: "running" as const,
+					status: "running",
+					startedAt: (index + 4) * 1000,
 					finishedAt: undefined,
-				})),
-			],
-			open,
-			more,
-			close,
+				}),
+			),
+			shellItem,
+		];
+		const mixed = new WorkPanel(ui, mixedItems, more, close);
+		try {
+			const mixedRows = mixed.render(80).map(stripAnsi);
+			const mixedText = mixedRows.join("\n");
+			expect(mixedText).toContain("Background · 5/7");
+			expect(mixedText).toContain("+2 hidden");
+			expect(mixedText).toContain("Agent Running 0");
+			expect(mixedRows[1]).toContain(`● BG Verify build ${formatMessageTime(shell.startedAt)} · 4s`);
+			expect(mixedText).not.toContain(shell.name);
+			mixed.handleMouse(mouse(3, 1));
+			expect(shellItem.open).toHaveBeenCalledExactlyOnceWith();
+			expect(shellItem.select).not.toHaveBeenCalled();
+		} finally {
+			mixed.dispose();
+		}
+		const crowdedItems = Array.from({ length: 10 }, (_, index) =>
+			agentItem({ ...record, id: String(index), startedAt: index }),
 		);
-		const mixedText = stripAnsi(mixed.render(80).join("\n"));
-		expect(mixedText).toContain("Subagents · 5/7");
-		expect(mixedText).toContain("+2 hidden");
-		expect(mixedText).toContain("Running 0");
-		const crowded = new SubagentPanel(
-			ui,
-			Array.from({ length: 10 }, (_, index) => ({ ...record, id: String(index) })),
-			open,
-			more,
-			close,
-		);
-		for (const width of [10, 30, 80, 120]) {
+		const crowded = new WorkPanel(ui, crowdedItems, more, close);
+		for (const width of [1, 2, 10, 30, 80, 120]) {
 			const lines = crowded.render(width);
 			expect(lines.length).toBeGreaterThan(1);
 			expect(lines.every((line) => visibleWidth(line) <= width)).toBe(true);
@@ -413,6 +451,7 @@ describe("workflow floating and inline widgets", () => {
 		const moreRow = lines.findIndex((line) => line.includes("view all"));
 		expect(moreRow).toBeGreaterThan(0);
 		crowded.handleMouse(mouse(3, moreRow));
-		expect(more).toHaveBeenCalledOnce();
+		expect(more).toHaveBeenCalledExactlyOnceWith([...crowdedItems].reverse());
+		crowded.dispose();
 	});
 });

@@ -67,11 +67,9 @@ interface Run {
 	finalizing: boolean;
 }
 
-/** Running jobs first, then every settled job by start time, newest first. */
+/** Every job by start time, newest first, regardless of status. */
 export function sortBackgroundTasks(tasks: readonly BackgroundTask[]): BackgroundTask[] {
-	return [...tasks].sort(
-		(a, b) => Number(b.status === "running") - Number(a.status === "running") || b.startedAt - a.startedAt,
-	);
+	return [...tasks].sort((a, b) => b.startedAt - a.startedAt);
 }
 
 export interface RegistryOptions {

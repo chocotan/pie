@@ -21,9 +21,9 @@ import { SettingsManager } from "../../core/settings-manager.ts";
 import { truncateMiddle } from "../../core/tools/truncate.ts";
 import { raceWithAbortSignal } from "../../utils/abort.ts";
 import { readTaskState, TASK_RUN_EVENT } from "../tasks/index.ts";
+import { clearWorkPanel, showWorkPanel, updateWorkPanel } from "../work-panel.ts";
 import { monitorWorkProgress } from "../work-progress.ts";
 import { discoverAgentDefinitions } from "./definitions.ts";
-import { SubagentPanel } from "./panel.ts";
 import { renderSubagentCall, renderSubagentCompletion } from "./renderers.ts";
 import { SubagentDetailView } from "./view.ts";
 
@@ -52,9 +52,7 @@ const validateRecord = Compile(recordSchema);
 export type SubagentRecord = Static<typeof recordSchema>;
 
 export function sortSubagents(records: readonly SubagentRecord[]): SubagentRecord[] {
-	return [...records].sort(
-		(a, b) => Number(b.status === "running") - Number(a.status === "running") || b.startedAt - a.startedAt,
-	);
+	return [...records].sort((a, b) => b.startedAt - a.startedAt);
 }
 
 const DEFAULT_MAX_TURNS = 30;
@@ -169,7 +167,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 		let active = 0;
 		let closing = false;
 		let context: ExtensionContext | undefined;
-		let panelDismissed = false;
 		let timer: ReturnType<typeof setInterval> | undefined;
 		const prune = () => {
 			const completed = [...records.values()]
@@ -237,6 +234,19 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				for (const id of transcripts.keys()) if (!records.has(id)) transcripts.delete(id);
 			}
 		};
+		const selectAgent = async (record: SubagentRecord, ctx: ExtensionContext) => {
+			const action = await ctx.ui.select(record.description, ["View result", "Stop", "Send steering"]);
+			if (action === "View result") await showDetail(record, ctx);
+			if (action === "Stop") await stop(record.id);
+			if (action === "Send steering") {
+				const message = await ctx.ui.input("Steering message");
+				if (message?.trim()) {
+					const child = runs.get(record.id)?.child;
+					if (!child || record.status !== "running") ctx.ui.notify("Agent is not running", "warning");
+					else await child.steer(message);
+				}
+			}
+		};
 		const showAgents = async (ctx: ExtensionContext) => {
 			const list = sortSubagents([...records.values()]);
 			if (!ctx.hasUI) {
@@ -260,44 +270,22 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			);
 			const selected = await ctx.ui.select("Subagents", labels);
 			const record = list[labels.indexOf(selected ?? "")];
-			if (!record) return;
-			const action = await ctx.ui.select(record.description, ["View result", "Stop", "Send steering"]);
-			if (action === "View result") await showDetail(record, ctx);
-			if (action === "Stop") await stop(record.id);
-			if (action === "Send steering") {
-				const message = await ctx.ui.input("Steering message");
-				if (message?.trim()) {
-					const child = runs.get(record.id)?.child;
-					if (!child || record.status !== "running") ctx.ui.notify("Agent is not running", "warning");
-					else await child.steer(message);
-				}
-			}
+			if (record) await selectAgent(record, ctx);
 		};
 		const refresh = () => {
 			if (!context) return;
 			const ctx = context;
-			ctx.ui.setWidget(
-				"pie.subagents",
-				!records.size || panelDismissed
-					? undefined
-					: (tui) =>
-							new SubagentPanel(
-								tui,
-								[...records.values()],
-								(record) => {
-									void showDetail(record, ctx).catch((error: unknown) =>
-										ctx.ui.notify(String(error), "error"),
-									);
-								},
-								() => {
-									void showAgents(ctx).catch((error: unknown) => ctx.ui.notify(String(error), "error"));
-								},
-								() => {
-									panelDismissed = true;
-									refresh();
-								},
-							),
-				{ placement: "floating", order: 20 },
+			updateWorkPanel(
+				"agent",
+				[...records.values()].map((record) => ({
+					kind: "agent",
+					record,
+					open: () =>
+						void showDetail(record, ctx).catch((error: unknown) => ctx.ui.notify(String(error), "error")),
+					select: () =>
+						void selectAgent(record, ctx).catch((error: unknown) => ctx.ui.notify(String(error), "error")),
+				})),
+				ctx,
 			);
 			detailUI?.requestRender();
 		};
@@ -349,7 +337,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 		};
 		const restore = (ctx: ExtensionContext, interruption: string) => {
 			context = ctx;
-			panelDismissed = false;
 			closing = false;
 			records.clear();
 			transcripts.clear();
@@ -372,12 +359,14 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			}
 			prune();
 			refresh();
+			showWorkPanel(ctx);
 		};
 		pi.on("session_start", (_event, ctx) => {
 			restore(ctx, "Session ended before this run completed");
 		});
 		pi.on("session_shutdown", async () => {
 			await stopAll();
+			if (context) clearWorkPanel("agent", context);
 			context = undefined;
 		});
 		pi.on("session_before_tree", async () => {
@@ -988,7 +977,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 		pi.registerCommand("agents", {
 			description: "View subagent results, stop work, or send steering",
 			handler: async (_args, ctx) => {
-				panelDismissed = false;
+				showWorkPanel(ctx);
 				refresh();
 				await showAgents(ctx);
 			},

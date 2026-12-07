@@ -601,7 +601,7 @@ describe("native subagents plugin", () => {
 		const harness = await createHarness({ extensionFactories: [subagents()] });
 		const setWidget = vi.fn();
 		try {
-			await harness.session.bindExtensions({ uiContext: createTestUiContext({ setWidget }) });
+			await harness.session.bindExtensions({ mode: "tui", uiContext: createTestUiContext({ setWidget }) });
 			harness.setResponses([
 				fauxAssistantMessage(
 					fauxToolCall("Agent", {
@@ -629,7 +629,7 @@ describe("native subagents plugin", () => {
 				.render(80)
 				.map(stripAnsi);
 			expect(rows.join("\n")).toContain("Inspect auth flow");
-			expect(rows[0]).toContain("Subagents");
+			expect(rows[0]).toContain("Background");
 			expect(record.model).toBe(`${harness.getModel().provider}/${harness.getModel().id}`);
 			expect(harness.session.getSessionStats().assistantMessages).toBe(2);
 			expect(

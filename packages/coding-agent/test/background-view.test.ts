@@ -5,7 +5,8 @@ import { getKeybindings, setKeybindings, type TUI, type TuiMouseEvent, visibleWi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import type { BackgroundTask } from "../src/extensions/background/registry.ts";
-import { BackgroundDetailView, BackgroundPanel } from "../src/extensions/background/view.ts";
+import { BackgroundDetailView } from "../src/extensions/background/view.ts";
+import { type WorkItem, WorkPanel } from "../src/extensions/work-panel.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
@@ -26,6 +27,12 @@ const task = (id: number, status: BackgroundTask["status"] = "completed"): Backg
 	notifyOnCompletion: true,
 	triggerOnCompletion: true,
 });
+function shellItems(records: BackgroundTask[], open: (task: BackgroundTask) => void): WorkItem[] {
+	return records.map((record) => {
+		const select = () => open(record);
+		return { kind: "shell", record, open: select, select };
+	});
+}
 const mouse = (x: number, y: number): TuiMouseEvent => ({
 	type: "click",
 	button: "left",
@@ -52,22 +59,22 @@ afterEach(async () => {
 	await rm(directory, { recursive: true, force: true });
 });
 describe("background floating UI", () => {
-	it("keeps a fixed heading, five description-first rows, active-first sorting and overflow", () => {
+	it("keeps a fixed heading, five description-first rows, newest-first sorting and overflow", () => {
 		const records = [task(1, "running"), ...Array.from({ length: 7 }, (_, index) => task(index + 2))];
 		const open = vi.fn(),
 			more = vi.fn(),
 			close = vi.fn();
-		const panel = new BackgroundPanel(ui(), () => records, open, more, close);
+		const panel = new WorkPanel(ui(), shellItems(records, open), more, close);
 		for (const width of [1, 2, 10, 60])
 			expect(panel.render(width).every((line) => visibleWidth(line) <= width)).toBe(true);
 		const lines = panel.render(60).map(stripAnsi);
 		expect(lines[0]).toContain("Background");
-		expect(lines[1]).toContain("Task description 1");
+		expect(lines[1]).toContain("Task description 8");
 		expect(lines.filter((line) => line.includes("Task description"))).toHaveLength(5);
 		expect(lines.join("\n")).not.toContain("Raw task name");
 		expect(lines[6]).toContain("+3 hidden");
 		panel.handleMouse(mouse(4, 1));
-		expect(open).toHaveBeenCalledWith(records[0]);
+		expect(open).toHaveBeenCalledWith(records[7]);
 		panel.handleMouse(mouse(4, 6));
 		expect(more).toHaveBeenCalledOnce();
 		panel.handleMouse(mouse(57, 0));
@@ -77,7 +84,7 @@ describe("background floating UI", () => {
 	});
 	it("still caps the panel at five when every task has finished", () => {
 		const records = Array.from({ length: 8 }, (_, index) => task(index + 1));
-		const panel = new BackgroundPanel(ui(), () => records, vi.fn(), vi.fn(), vi.fn());
+		const panel = new WorkPanel(ui(), shellItems(records, vi.fn()), vi.fn(), vi.fn());
 		const lines = panel.render(60).map(stripAnsi);
 		expect(lines.filter((line) => line.includes("Task description"))).toHaveLength(5);
 		expect(lines[1]).toContain("Task description 8");
@@ -87,7 +94,7 @@ describe("background floating UI", () => {
 	it("disposes the shared activity animation when the panel closes or settles", () => {
 		vi.useFakeTimers();
 		const records = [task(1, "running")];
-		const panel = new BackgroundPanel(ui(), () => records, vi.fn(), vi.fn(), vi.fn());
+		const panel = new WorkPanel(ui(), shellItems(records, vi.fn()), vi.fn(), vi.fn());
 		panel.render(60);
 		expect(vi.getTimerCount()).toBe(1);
 		records[0].status = "completed";

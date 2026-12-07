@@ -10,6 +10,7 @@ import type {
 import { normalizePath } from "../../utils/paths.ts";
 import { getPowerShellConfig, getShellConfig } from "../../utils/shell.ts";
 import { readTaskState, TASK_RUN_EVENT } from "../tasks/index.ts";
+import { clearWorkPanel, showWorkPanel, updateWorkPanel } from "../work-panel.ts";
 import {
 	BACKGROUND_ACTIVITY_EVENT,
 	BackgroundRegistry,
@@ -19,7 +20,7 @@ import {
 	sortBackgroundTasks,
 } from "./registry.ts";
 import { renderBackgroundCompletion } from "./renderers.ts";
-import { BackgroundDetailView, BackgroundPanel } from "./view.ts";
+import { BackgroundDetailView } from "./view.ts";
 
 const runSchema = Type.Object({
 	command: Type.String({ minLength: 1 }),
@@ -63,7 +64,6 @@ export function createBackgroundExtension(options: { agentDir?: string } = {}): 
 		pi.registerMessageRenderer("background-task-notification", renderBackgroundCompletion);
 		let registry: BackgroundRegistry | undefined;
 		let context: ExtensionContext | undefined;
-		let dismissed = false;
 		let closeDetail: (() => void) | undefined;
 		const taskLinks = new Map<string, { taskId: string; owner: string }>();
 		const report = (error: unknown) => context?.ui.notify(`Background tasks: ${String(error)}`, "error");
@@ -120,36 +120,23 @@ export function createBackgroundExtension(options: { agentDir?: string } = {}): 
 			if (task) await detail(task, ctx);
 		};
 		const refresh = () => {
-			if (!context || !context.hasUI || context.mode !== "tui") return;
+			if (!context || !registry) return;
 			const ctx = context;
-			const owner = registry;
-			ctx.ui.setWidget(
-				"pie.background",
-				dismissed || !owner?.list().length
-					? undefined
-					: (tui) =>
-							new BackgroundPanel(
-								tui,
-								() => owner.list(),
-								(task) => {
-									void detail(task, ctx).catch(report);
-								},
-								() => {
-									void all(ctx).catch(report);
-								},
-								() => {
-									dismissed = true;
-									refresh();
-								},
-							),
-				{ placement: "floating", order: 30 },
+			updateWorkPanel(
+				"shell",
+				registry.list().map((record) => ({
+					kind: "shell",
+					record,
+					open: () => void detail(record, ctx).catch(report),
+					select: () => void detail(record, ctx).catch(report),
+				})),
+				ctx,
 			);
 		};
 		pi.on("session_start", async (_event, ctx) => {
 			await registry?.shutdown();
 			taskLinks.clear();
 			context = ctx;
-			dismissed = false;
 			registry = new BackgroundRegistry({
 				agentDir: options.agentDir ?? getAgentDir(),
 				sessionId: ctx.sessionManager.getSessionId(),
@@ -200,7 +187,7 @@ export function createBackgroundExtension(options: { agentDir?: string } = {}): 
 		});
 		pi.on("session_shutdown", async () => {
 			closeDetail?.();
-			context?.ui.setWidget("pie.background", undefined);
+			if (context) clearWorkPanel("shell", context);
 			context = undefined;
 			await registry?.shutdown();
 		});
@@ -321,7 +308,7 @@ export function createBackgroundExtension(options: { agentDir?: string } = {}): 
 		pi.registerCommand("jobs", {
 			description: "Show background shell tasks and output",
 			async handler(args, ctx) {
-				dismissed = false;
+				showWorkPanel(ctx);
 				refresh();
 				if (args.trim()) await detail(current(ctx).resolve(args.trim()), ctx);
 				else await all(ctx);

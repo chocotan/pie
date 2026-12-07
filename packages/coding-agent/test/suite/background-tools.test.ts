@@ -90,9 +90,9 @@ describe("background extension tool integration", () => {
 		expect(getToolResult(harness, "bg_run").isError).toBe(false);
 		const task = launchedTask(harness);
 		await completion;
-		expect(setWidget).toHaveBeenCalledWith("pie.background", expect.any(Function), {
+		expect(setWidget).toHaveBeenCalledWith("pie.work", expect.any(Function), {
 			placement: "floating",
-			order: 30,
+			order: 20,
 		});
 		const metadata = JSON.parse(await readFile(`${task.outputPath}.json`, "utf8"));
 		expect(metadata.status).toBe("completed");
@@ -216,7 +216,7 @@ describe("background extension tool integration", () => {
 			expect(getToolResult(harness, "bg_kill").isError).toBe(false);
 			expect(getToolResult(harness, "bg_kill").details).toMatchObject({ status: "killed" });
 			await harness.session.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
-			expect(setWidget.mock.lastCall).toEqual(["pie.background", undefined]);
+			expect(setWidget.mock.lastCall).toEqual(["pie.work", undefined, { placement: "floating", order: 20 }]);
 		},
 	);
 	it.skipIf(process.platform === "win32")(
@@ -241,7 +241,7 @@ describe("background extension tool integration", () => {
 			const task = launchedTask(harness);
 			await harness.session.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
 			expect(JSON.parse(await readFile(`${task.outputPath}.json`, "utf8")).status).toBe("killed");
-			expect(setWidget.mock.lastCall).toEqual(["pie.background", undefined]);
+			expect(setWidget.mock.lastCall).toEqual(["pie.work", undefined, { placement: "floating", order: 20 }]);
 			expect(
 				harness
 					.eventsOfType("message_end")

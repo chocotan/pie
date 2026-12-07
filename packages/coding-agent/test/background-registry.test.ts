@@ -47,7 +47,7 @@ const orderedTask = (id: string, status: BackgroundTask["status"], startedAt: nu
 });
 
 describe("sortBackgroundTasks", () => {
-	it("puts running jobs first and every settled job newest first", () => {
+	it("puts every job newest first regardless of status", () => {
 		const tasks = [
 			orderedTask("finished-old", "completed", 1),
 			orderedTask("running-new", "running", 9),
@@ -56,8 +56,8 @@ describe("sortBackgroundTasks", () => {
 		];
 		expect(sortBackgroundTasks(tasks).map((task) => task.id)).toEqual([
 			"running-new",
-			"running-old",
 			"failed-new",
+			"running-old",
 			"finished-old",
 		]);
 	});

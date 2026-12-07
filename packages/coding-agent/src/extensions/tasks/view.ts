@@ -12,12 +12,14 @@ import {
 import { highlightHover } from "../../modes/interactive/components/hover-style.ts";
 import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
 import { theme } from "../../modes/interactive/theme/theme.ts";
+import type { GoalRecord } from "../goal/index.ts";
 import { sortTasks, type TaskRecord, type TaskState } from "./index.ts";
 
-/** Non-capturing task panel; its owner controls opening and dismissal. */
+/** Non-capturing goal and task panel; its owner controls opening and dismissal. */
 export class TodoPanel implements Component {
 	private readonly ui: TUI;
 	private readonly getState: () => TaskState;
+	private readonly getGoal: (() => GoalRecord | null) | undefined;
 	private readonly close: () => void;
 	private readonly select: (task: TaskRecord) => void;
 	private readonly more: () => void;
@@ -34,9 +36,11 @@ export class TodoPanel implements Component {
 		close: () => void,
 		select: (task: TaskRecord) => void,
 		more: () => void,
+		getGoal?: () => GoalRecord | null,
 	) {
 		this.ui = ui;
 		this.getState = getState;
+		this.getGoal = getGoal;
 		this.close = close;
 		this.select = select;
 		this.more = more;
@@ -50,14 +54,34 @@ export class TodoPanel implements Component {
 		const tasks = sortTasks(state.tasks).slice(0, 5);
 		const hidden = state.tasks.length - tasks.length;
 		const inner = Math.max(1, width - 4);
+		const height = Math.max(0, Math.floor(this.ui.terminal.rows * 0.35) - 2);
 		const title = truncateToWidth(
-			`Todo · ${tasks.length}/${state.tasks.length} · ${done} done`,
+			`Todo · ${tasks.length}/${state.tasks.length} · ${done} done${height === 0 && tasks.length ? " · view all" : ""}`,
 			Math.max(0, width - 8),
 			"…",
 		);
 		const close = this.hovered === "close" ? highlightHover("[x]") : "[x]";
 		const header = `╭ ${theme.fg("accent", theme.bold(title))}${" ".repeat(Math.max(0, width - visibleWidth(title) - 7))}${close} ╮`;
-		const capacity = Math.max(0, Math.floor(this.ui.terminal.rows * 0.35) - 2);
+		const goal = this.getGoal?.();
+		const objective = goal?.objective.replace(/\s+/g, " ");
+		// In short terminals, keep goal context and a task entrance within the shared floating area.
+		const compactGoal = goal && tasks.length > 0 && height < 3;
+		const goalLines = goal
+			? [
+					theme.fg(
+						goal.status === "complete" ? "success" : goal.status === "paused" ? "warning" : "accent",
+						truncateToWidth(
+							`Goal · ${goal.status} · ${goal.rounds}/${goal.maxRounds} rounds${compactGoal ? ` · ${height === 1 ? "view tasks · " : ""}${objective}` : ""}`,
+							inner,
+							"…",
+						),
+					),
+					...(compactGoal ? [] : [theme.fg("muted", truncateToWidth(objective ?? "", inner, "…"))]),
+				].slice(0, height)
+			: [];
+		const showMore = hidden > 0 && height > goalLines.length;
+		const capacity = height - goalLines.length - (showMore ? 1 : 0);
+		if (tasks.length && capacity === 0 && !showMore) this.moreRow = goalLines.length ? 1 : 0;
 		const body: string[] = [];
 		const positions: typeof this.positions = [];
 		if (!tasks.length) body.push(theme.fg("muted", hidden ? `${hidden} completed hidden` : "No tasks"));
@@ -71,25 +95,26 @@ export class TodoPanel implements Component {
 		this.offset = Math.min(this.offset, Math.max(0, body.length - capacity));
 		this.positions = positions.map((position) => ({
 			...position,
-			from: position.from - this.offset + 1,
-			to: position.to - this.offset + 1,
+			from: Math.max(0, position.from - this.offset) + goalLines.length + 1,
+			to: Math.max(0, position.to - this.offset) + goalLines.length + 1,
 		}));
-		const visible = body.slice(this.offset, this.offset + capacity);
+		const visible = [...goalLines, ...body.slice(this.offset, this.offset + capacity)];
 		this.bodyHeight = visible.length;
-		const lines = [header];
+		const lines = [this.moreRow === 0 && this.hovered === "more" ? highlightHover(header) : header];
 		for (const [index, line] of visible.entries()) {
 			const row = `│ ${line}${" ".repeat(Math.max(0, inner - visibleWidth(line)))} │`;
 			const task = this.positions.find((position) => index + 1 >= position.from && index + 1 < position.to)?.task;
-			lines.push(task && task.id === this.hovered ? highlightHover(row) : row);
+			const hovered = (task && task.id === this.hovered) || (index + 1 === this.moreRow && this.hovered === "more");
+			lines.push(hovered ? highlightHover(row) : row);
 		}
-		if (hidden) {
+		if (showMore) {
 			this.moreRow = lines.length;
 			const label = truncateToWidth(theme.fg("muted", `+${hidden} hidden · view all`), inner, "…");
 			const row = `│ ${label}${" ".repeat(Math.max(0, inner - visibleWidth(label)))} │`;
 			lines.push(this.hovered === "more" ? highlightHover(row) : row);
 		}
 		const footer =
-			body.length > capacity
+			capacity > 0 && body.length > capacity
 				? ` ${this.offset + 1}–${Math.min(body.length, this.offset + capacity)}/${body.length} · scroll `
 				: "";
 		const label = truncateToWidth(footer, Math.max(0, width - 2), "");

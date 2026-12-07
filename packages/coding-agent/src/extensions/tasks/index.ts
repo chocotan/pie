@@ -3,6 +3,7 @@ import { Compile } from "typebox/compile";
 import { StringEnum } from "../../core/extensions/pi-ai-extension-view.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../core/extensions/types.ts";
 import type { ReadonlySessionManager } from "../../core/session-manager.ts";
+import { GOAL_CHANGED_EVENT, GOAL_STATE_ENTRY, type GoalRecord, readGoalState } from "../goal/index.ts";
 import { TaskDetailView, TodoPanel } from "./view.ts";
 
 export const TASK_STATE_ENTRY = "pie.tasks";
@@ -118,6 +119,8 @@ export function updateTask(state: TaskState, changes: Static<typeof updateSchema
 export default function tasksPlugin(pi: ExtensionAPI): void {
 	let context: ExtensionContext | undefined;
 	let state: TaskState = { nextId: 1, tasks: [] };
+	let goal: GoalRecord | null = null;
+	let goalLeafId: string | null = null;
 	let dismissed = false;
 	const hidePanel = () => context?.ui.setWidget("pie.todo", undefined);
 	const resetPanel = () => {
@@ -136,9 +139,8 @@ export default function tasksPlugin(pi: ExtensionAPI): void {
 	};
 	const show = (ctx: ExtensionContext) => {
 		context = ctx;
-		state = readTaskState(ctx.sessionManager);
 		if (!ctx.hasUI || ctx.mode !== "tui") return;
-		if (dismissed || !state.tasks.length) {
+		if (dismissed || (!state.tasks.length && !goal)) {
 			hidePanel();
 			return;
 		}
@@ -165,21 +167,49 @@ export default function tasksPlugin(pi: ExtensionAPI): void {
 							})
 							.catch((error: unknown) => ctx.ui.notify(String(error), "error"));
 					},
+					() => goal,
 				),
 			{ placement: "floating", order: 10 },
 		);
 	};
-	const save = (state: TaskState, ctx: ExtensionContext) => {
-		pi.appendEntry(TASK_STATE_ENTRY, retainTasks(state));
+	const restore = (ctx: ExtensionContext) => {
+		state = readTaskState(ctx.sessionManager);
+		goal = readGoalState(ctx.sessionManager);
+		goalLeafId = ctx.sessionManager.getLeafId();
+		show(ctx);
+	};
+	const refreshGoal = (ctx: ExtensionContext) => {
+		const leaf = ctx.sessionManager.getLeafEntry();
+		let entry = leaf;
+		// Boundary drafts are committed before the next turn or settled notification.
+		while (entry && entry.id !== goalLeafId) {
+			if (entry.type === "custom" && entry.customType === GOAL_STATE_ENTRY) {
+				goal = readGoalState(ctx.sessionManager);
+				show(ctx);
+				break;
+			}
+			entry = entry.parentId ? ctx.sessionManager.getEntry(entry.parentId) : undefined;
+		}
+		goalLeafId = leaf?.id ?? null;
+	};
+	const save = (next: TaskState, ctx: ExtensionContext) => {
+		const retained = retainTasks(next);
+		pi.appendEntry(TASK_STATE_ENTRY, retained);
+		state = retained;
 		show(ctx);
 	};
 	pi.on("session_start", (_event, ctx) => {
 		resetPanel();
-		show(ctx);
+		restore(ctx);
 	});
 	pi.on("session_tree", (_event, ctx) => {
 		resetPanel();
-		show(ctx);
+		restore(ctx);
+	});
+	pi.on("turn_start", (_event, ctx) => refreshGoal(ctx));
+	pi.on("agent_settled", (_event, ctx) => refreshGoal(ctx));
+	pi.events.on(GOAL_CHANGED_EVENT, () => {
+		if (context) refreshGoal(context);
 	});
 	pi.on("session_shutdown", () => {
 		resetPanel();
@@ -296,7 +326,7 @@ export default function tasksPlugin(pi: ExtensionAPI): void {
 			async handler(_args, ctx) {
 				if (ctx.hasUI && ctx.mode === "tui") {
 					dismissed = false;
-					show(ctx);
+					restore(ctx);
 					return;
 				}
 				pi.sendMessage({

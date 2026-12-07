@@ -14,7 +14,7 @@ const record = (id: string, status: SubagentRecord["status"], startedAt: number)
 });
 
 describe("sortSubagents", () => {
-	it("puts running agents first and sorts each group newest first", () => {
+	it("sorts all agents newest first regardless of status", () => {
 		const records = [
 			record("completed-new", "completed", 9),
 			record("running-old", "running", 2),
@@ -23,11 +23,11 @@ describe("sortSubagents", () => {
 			record("queued", "queued", 6),
 		];
 		expect(sortSubagents(records).map((item) => item.id)).toEqual([
-			"running-new",
-			"running-old",
 			"completed-new",
+			"running-new",
 			"interrupted",
 			"queued",
+			"running-old",
 		]);
 	});
 });

@@ -3,10 +3,10 @@ import { Container, Spacer, Text, type TUI, TuiAltScreen } from "@earendil-works
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import type { SubagentRecord } from "../src/extensions/subagents/index.ts";
-import { SubagentPanel } from "../src/extensions/subagents/panel.ts";
 import { SubagentDetailView } from "../src/extensions/subagents/view.ts";
 import type { TaskState } from "../src/extensions/tasks/index.ts";
 import { TodoPanel } from "../src/extensions/tasks/view.ts";
+import { type WorkItem, WorkPanel } from "../src/extensions/work-panel.ts";
 import { AssistantMessageComponent } from "../src/modes/interactive/components/assistant-message.ts";
 import { highlightHover } from "../src/modes/interactive/components/hover-style.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
@@ -306,7 +306,7 @@ describe("terminal control hover", () => {
 		}
 	});
 
-	it("highlights Subagent rows, overflow, panel close, and detail close without activating them", async () => {
+	it("highlights work rows, overflow, panel close, and detail close without activating them", async () => {
 		const terminal = new VirtualTerminal(80, 24);
 		const tui = new TuiAltScreen(terminal);
 		const records: SubagentRecord[] = Array.from({ length: 10 }, (_, index) => ({
@@ -322,9 +322,11 @@ describe("terminal control hover", () => {
 			output: "",
 		}));
 		const open = vi.fn();
+		const select = vi.fn();
 		const more = vi.fn();
 		const close = vi.fn();
-		const panel = new SubagentPanel(tui, records, open, more, close);
+		const items: WorkItem[] = records.map((record) => ({ kind: "agent", record, open, select }));
+		const panel = new WorkPanel(tui, items, more, close);
 		const handle = tui.showOverlay(panel, { row: 0, col: 0, width: 40 });
 		tui.start();
 		try {
@@ -340,6 +342,7 @@ describe("terminal control hover", () => {
 			await move(terminal, 36, 0);
 			expectHighlight(tui, 0, baseline[0]);
 			expect(open).not.toHaveBeenCalled();
+			expect(select).not.toHaveBeenCalled();
 			expect(more).not.toHaveBeenCalled();
 			expect(close).not.toHaveBeenCalled();
 			handle.hide();
@@ -373,6 +376,7 @@ describe("terminal control hover", () => {
 			detail.dispose();
 		} finally {
 			tui.stop();
+			panel.dispose();
 		}
 	});
 });
