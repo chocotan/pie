@@ -37,6 +37,7 @@ import type {
 	RegisteredCommand,
 	ToolDefinition,
 	ToolRendererResolver,
+	UsageRecord,
 } from "./types.ts";
 
 const require = createRequire(import.meta.url);
@@ -409,9 +410,9 @@ function createExtensionAPI(
 			runtime.appendEntry(customType, data);
 		},
 
-		appendUsage(kind, provider, model, usage): void {
+		appendUsage(record: UsageRecord): void {
 			assertActive();
-			runtime.appendUsage(kind, provider, model, usage);
+			runtime.appendUsage(record);
 		},
 
 		setSessionName(name: string): void {

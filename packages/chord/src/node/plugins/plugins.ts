@@ -58,8 +58,8 @@ export type PluginsOptions = {
 	 */
 	readonly kinds: Readonly<Record<string, KindDefinition>>;
 	/**
-	 * The server's own base code, files and directories, hashed when the component is created: `base` is set while one
-	 * differs from it or a source file is new in one of the directories (the app restarts its hosts; Chord restarts
+	 * The server's own base code, files and directories, hashed when the component is created: `base` names each file that
+	 * differs from it and each source file new in one of the directories (the app restarts its hosts; Chord restarts
 	 * nothing).
 	 */
 	readonly base?: readonly string[];
@@ -123,7 +123,10 @@ export type AppliedChanges = RolloutResult & { readonly restartNeeded: readonly 
 
 /** The plugins component. */
 export interface Plugins {
-	/** The marks: `{ dirty, install, set, base }`, a JSON watchable. */
+	/**
+	 * The marks: `{ dirty, install, set, base }`, a JSON watchable; `base` names the changed base files as the comparisons
+	 * events and sweeps started found them (following it reads nothing).
+	 */
 	readonly state: Watchable<PluginsState>;
 	/** The plugins of the last discovery. */
 	readonly discovery: Discovery;
@@ -182,19 +185,25 @@ export interface Plugins {
 	 * the rollout ran it never rejects (the base answer waits for the comparisons under way, or the close).
 	 */
 	apply(steps: readonly RolloutStep[], context: Context): Promise<AppliedChanges>;
-	/** Installs plugin `name`'s dependencies (`installDependencies`): its install mark clears, and it is dirty. */
+	/**
+	 * Installs plugin `name`'s dependencies at its package's install top (`installDependencies`): the install marks of
+	 * every plugin sharing that top clear, and they are dirty.
+	 */
 	installDependencies(name: string, context: Context): Promise<void>;
 	/**
-	 * Adds a running base artifact's record (a base bundle's `inputs`, beside `base`): `base` is set while one of its
-	 * files differs from the bytes it read or is gone; each is compared once now (settles once those comparisons did).
+	 * Adds a running base artifact's record (a base bundle's `inputs`, beside `base`): `base` names each of its files
+	 * that differs from the bytes it read or is gone; each is compared once now (settles once those comparisons did).
 	 * Files under `node_modules` are never watched.
 	 */
 	watchBase(inputs: BaseInputs): Promise<void>;
 	/**
-	 * The files that set `base` now: a recorded base file that differs from the bytes a running base artifact read (or
+	 * The files `base` names now: a recorded base file that differs from the bytes a running base artifact read (or
 	 * is gone), and a source file new in one of the `base` directories, in order, after a sweep of the base paths
 	 * (every save completed before the call counts) and the comparisons it and events started. What an app answers as
-	 * "restart needed". Rejects at `context`'s abort; at the close it answers what it knows.
+	 * "restart needed". The marks' `base` is the same list as the comparisons left it, without the sweep. Rejects at
+	 * `context`'s abort, and at the component's close while its sweep runs; a close after its sweep ends its wait for
+	 * the comparisons under way and it answers what the comparisons that finished before the close found (one still
+	 * reading is dropped); called once closed, it answers what the watcher knew at its close, reading nothing.
 	 */
 	changedBase(context: Context): Promise<readonly string[]>;
 	/**
@@ -465,18 +474,26 @@ class PluginsComponent implements Plugins {
 	}
 
 	async installDependencies(name: string, context: Context): Promise<void> {
-		await this.#discoverFirst(context);
-		const plugin = this.#discovery.plugins.find((each) => each.name === name);
+		// A discovery first, so the install counts the bytes on disk as installed (not an older discovery's), and a change
+		// after its reads asks again.
+		await this.#discover(context);
+		const discovery = this.#discovery;
+		const plugin = discovery.plugins.find((each) => each.name === name);
 		if (plugin === undefined) throw new Error(`plugins.installDependencies: no plugin "${name}"`);
 		await installDependencies(plugin, context, this.#options.install);
-		this.#watcher.installed(name);
+		const top = plugin.package?.top;
+		if (top === undefined) return;
+		this.#watcher.installed(
+			top,
+			discovery.plugins.filter((each) => each.package?.top === top),
+		);
 	}
 
 	async installPlugin(source: PluginSource, root: string, context: Context): Promise<readonly string[]> {
 		const roots = this.#options.roots.map((each) => (typeof each === "string" ? each : each.path));
 		if (!roots.includes(root)) throw new Error(`plugins.installPlugin: ${root} is not one of the roots`);
-		const options = { ...this.#options.install, kinds: Object.keys(this.#options.kinds), roots: this.#options.roots };
-		const names = await installPlugin(source, root, context, options);
+		const options = { ...this.#options.install, roots: this.#options.roots };
+		const names = await installPlugin(source, root, Object.keys(this.#options.kinds), context, options);
 		this.#watcher.added();
 		return names;
 	}
@@ -645,7 +662,6 @@ class PluginsComponent implements Plugins {
 		const options = {
 			hostPackages,
 			platform,
-			kinds: Object.keys(kinds),
 			plugins: this.#discovery.plugins,
 			...(api === undefined ? {} : { api }),
 			...(publicPath === undefined ? {} : { publicPath }),

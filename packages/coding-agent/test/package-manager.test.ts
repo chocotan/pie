@@ -2936,6 +2936,40 @@ export default function(api) { api.registerTool({ name: "test", description: "te
 			expect(maxConcurrentGitUpdates).toBeGreaterThan(1);
 		});
 
+		it("should not install or check autoload-disabled project deltas over user packages", async () => {
+			const userPath = join(agentDir, "npm", "node_modules", "pi-tools");
+			mkdirSync(userPath, { recursive: true });
+			writeFileSync(join(userPath, "package.json"), JSON.stringify({ name: "pi-tools", version: "1.0.0" }));
+			settingsManager.setPackages(["npm:pi-tools@1.0.0"]);
+			settingsManager.setProjectPackages([
+				{ source: "npm:pi-tools", autoload: false, extensions: ["-extensions/foo.ts"] },
+			]);
+			vi.spyOn(packageManager as any, "runCommandCapture").mockResolvedValue('"1.2.3"');
+			vi.spyOn(packageManager as any, "runCommand").mockRejectedValue(new Error("unexpected install"));
+
+			await packageManager.update();
+			await packageManager.update("npm:pi-tools");
+
+			// A stale project copy from earlier versions must not trigger an update notice.
+			const projectPath = join(tempDir, CONFIG_DIR_NAME, "npm", "node_modules", "pi-tools");
+			mkdirSync(projectPath, { recursive: true });
+			writeFileSync(join(projectPath, "package.json"), JSON.stringify({ name: "pi-tools", version: "1.0.0" }));
+			expect(await packageManager.checkForAvailableUpdates()).toEqual([]);
+		});
+
+		it("should update autoload-disabled project packages without a user package", async () => {
+			settingsManager.setProjectPackages([{ source: "npm:pi-tools", autoload: false }]);
+			const runCommandSpy = vi.spyOn(packageManager as any, "runCommand").mockResolvedValue(undefined);
+
+			await packageManager.update();
+
+			expect(runCommandSpy).toHaveBeenCalledWith(
+				"npm",
+				expect.arrayContaining(["pi-tools@latest", realpathSync(join(tempDir, CONFIG_DIR_NAME, "npm"))]),
+				undefined,
+			);
+		});
+
 		it("should warn when an npm update leaves the installed version unchanged", async () => {
 			const stalePath = join(agentDir, "npm", "node_modules", "stale-pkg");
 			const freshPath = join(agentDir, "npm", "node_modules", "fresh-pkg");
@@ -3127,7 +3161,7 @@ export default function(api) { api.registerTool({ name: "test", description: "te
 		});
 
 		it("should reinstall pinned npm packages when installed version does not match", async () => {
-			const installedPath = join(tempDir, ".pi", "npm", "node_modules", "example");
+			const installedPath = join(tempDir, CONFIG_DIR_NAME, "npm", "node_modules", "example");
 			mkdirSync(installedPath, { recursive: true });
 			writeFileSync(join(installedPath, "package.json"), JSON.stringify({ name: "example", version: "1.0.0" }));
 			settingsManager.setProjectPackages(["npm:example@2.0.0"]);
@@ -3169,7 +3203,7 @@ export default function(api) { api.registerTool({ name: "test", description: "te
 		});
 
 		it("should not report npm updates when the installed version is newer than the registry version", async () => {
-			const installedPath = join(tempDir, ".pi", "npm", "node_modules", "example");
+			const installedPath = join(tempDir, CONFIG_DIR_NAME, "npm", "node_modules", "example");
 			mkdirSync(installedPath, { recursive: true });
 			writeFileSync(join(installedPath, "package.json"), JSON.stringify({ name: "example", version: "2.0.0" }));
 			settingsManager.setProjectPackages(["npm:example"]);
@@ -3181,7 +3215,7 @@ export default function(api) { api.registerTool({ name: "test", description: "te
 		});
 
 		it("should skip pinned packages when checking for updates", async () => {
-			const installedNpmPath = join(tempDir, ".pi", "npm", "node_modules", "example");
+			const installedNpmPath = join(tempDir, CONFIG_DIR_NAME, "npm", "node_modules", "example");
 			mkdirSync(installedNpmPath, { recursive: true });
 			writeFileSync(join(installedNpmPath, "package.json"), JSON.stringify({ name: "example", version: "1.0.0" }));
 			const parsedGitSource = (packageManager as any).parseSource("git:github.com/example/repo@v1");

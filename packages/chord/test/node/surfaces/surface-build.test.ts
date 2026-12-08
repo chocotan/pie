@@ -5,7 +5,7 @@
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { BACKGROUND_CONTEXT as context, withAbortSignal } from "../../../src/context/index.ts";
 import { hostKind } from "../../../src/contracts/index.ts";
 import { createHost } from "../../../src/host/index.ts";
@@ -14,6 +14,7 @@ import { createPlugins, type Plugins } from "../../../src/node/plugins/index.ts"
 import { scriptsFacet } from "../../../src/node/surfaces/current.ts";
 import { WEB_PREFIX } from "../../../src/node/surfaces/index.ts";
 import { SurfaceBuild } from "../../../src/node/surfaces/surface-build.ts";
+import { waitFor } from "../../wait-for.ts";
 import { tempDir } from "../app/support.ts";
 import { feedPipe, holdPipe, makePipe, readerHolds, untilHeld } from "../pipes.ts";
 import { writePlugin } from "../plugins/support.ts";
@@ -89,7 +90,7 @@ describe("one shared first build", () => {
 			const base = first.kind === "built" ? first.base : "";
 			expect(base).toMatch(/^[0-9a-f]{16}$/);
 			expect(building.built).toEqual(first);
-			await vi.waitFor(() => expect(seen.map((state) => state.kind)).toEqual(["building", "built"]));
+			await waitFor(() => expect(seen.map((state) => state.kind)).toEqual(["building", "built"]));
 			expect(seen[1]).toMatchObject({ set: { base } });
 			expect((await building.file(`${WEB_PREFIX}base.${base}.js`)).kind).not.toBe("error");
 			scripts.release();
@@ -120,7 +121,6 @@ describe("a rollout step during the first build", () => {
 				await close();
 			}
 		},
-		30_000,
 	);
 });
 
@@ -133,29 +133,28 @@ describe("rollouts during the first build", () => {
 			const { plugins, building, close, root } = await surface(entry);
 			try {
 				const write = (version: number) =>
-					writePlugin(root, "p", "@test/p", { "web.ts": `export default { v: ${version} };` });
+					writePlugin(root, "p", { "web.ts": `export default { v: ${version} };` });
 				await write(1);
 				const first = building.build();
 				await untilHeld(join(dir, "held.ts"));
 				// The first set (made beside the held base build) is v1 before the edits: its build reads the file first.
 				await plugins.scripts("web", context);
 				await write(2);
-				const older = plugins.rollout([building.step("web")], await plugins.build(["@test/p"], context), context);
+				const older = plugins.rollout([building.step("web")], await plugins.build(["p"], context), context);
 				await write(3);
-				const newer = plugins.rollout([building.step("web")], await plugins.build(["@test/p"], context), context);
+				const newer = plugins.rollout([building.step("web")], await plugins.build(["p"], context), context);
 				held.release("export {};");
 				await first;
 				const [a, b] = await Promise.all([older, newer]);
 				const changed = (result: typeof a) =>
 					result.steps[0]?.hosts[0]?.kind === "reloaded" ? result.steps[0].hosts[0].report.plugins.changed : [];
 				// The older rollout's step publishes its own build (v2), then the newer one's (v3): each a change.
-				expect([changed(a), changed(b)]).toEqual([["@test/p"], ["@test/p"]]);
+				expect([changed(a), changed(b)]).toEqual([["p"], ["p"]]);
 			} finally {
 				held.close();
 				await close();
 			}
 		},
-		30_000,
 	);
 });
 
@@ -188,10 +187,9 @@ describe("the close", () => {
 			const built = building.build();
 			await untilHeld(join(dir, "held.ts"));
 			await close();
-			await vi.waitFor(() => expect(readerHolds(join(dir, "held.ts"))).toBe(false), { timeout: 5_000 });
+			await waitFor(() => expect(readerHolds(join(dir, "held.ts"))).toBe(false));
 			held.close();
 			expect((await built).kind).toBe("failed");
 		},
-		30_000,
 	);
 });

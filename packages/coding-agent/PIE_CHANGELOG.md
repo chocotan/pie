@@ -5,6 +5,7 @@
 ### Breaking Changes
 
 - `bg_run` requires `timeoutSeconds`. Pass `0` to run without a timeout.
+- `pi.appendUsage` now takes `{ kind, provider, model, usage, note? }` instead of positional arguments, matching upstream's extension API.
 
 ### Added
 
@@ -25,6 +26,7 @@
 
 ### Changed
 
+- Synced Pi upstream through `17660c860` (SDK 1.8.0), preserving Pie's workflow plugins, combined panels and responsive floating-widget visibility.
 - Installation, updates, release metadata and project links now use the renamed `chocotan/pie` GitHub repository.
 - Todo keeps its task status order and removes the oldest completed tasks above ten records while preserving unfinished work. The combined Background panel retains the existing subagent completion cleanup.
 - Background shell jobs and subagents share one `Background` floating panel, with `BG`/`Agent` labels, a combined five-row limit, and shared overflow and dismissal. All entries sort strictly by start time, newest first; `/jobs`, `/agents`, `bg_status`, and `list_subagents` follow the same time order.

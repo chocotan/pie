@@ -1,5 +1,6 @@
 // Evolution: `evolve(previous, (e) => e...)` appends the next version of a history with structured edits.
 
+import type { CachedData } from "./cached.ts";
 import {
 	type AdmissionData,
 	type Contract,
@@ -42,6 +43,7 @@ import type { Change, CurrentStep, Increment, MembersShape, TicksShape } from ".
 import type { HostKind, KindShape } from "./host-kind.ts";
 import { sameTicks } from "./images.ts";
 import type { MessageData } from "./message.ts";
+import type { OrderedData } from "./ordered.ts";
 import type { Params } from "./params.ts";
 import { Followed, Method, type Schema } from "./schema.ts";
 import { type Snapshot, snapshotArguments, snapshotSchema } from "./snapshot.ts";
@@ -316,13 +318,18 @@ class Draft {
 	readonly path: string;
 	readonly #data: ContractData;
 	readonly #version: number;
-	/** Its members; `queries` members are carried over as they are: no edit changes one yet (slice 14, carry-over). */
+	/**
+	 * Its members; `queries`, ordered and `cached` members are carried over as they are: no edit changes one yet (slice
+	 * 14's carry-over, ERNDL-1318).
+	 */
 	readonly #members: {
 		readonly state: Map<string, Snapshot>;
 		readonly methods: Map<string, MethodData>;
 		readonly keyed: Map<string, KeyedSnapshot>;
 		readonly events: Map<string, Snapshot>;
 		readonly queries: ReadonlyMap<string, QueriesData>;
+		readonly ordered: ReadonlyMap<string, OrderedData>;
+		readonly cached: ReadonlyMap<string, CachedData>;
 	};
 	/** Its ticks as declared (a remote contract's). */
 	readonly #ticks: Map<string, DeclaredTick>;
@@ -336,7 +343,7 @@ class Draft {
 
 	constructor(data: ContractData) {
 		const current = data.versions.at(-1)!;
-		const { state, methods, keyed, events, queries } = current.members;
+		const { state, methods, keyed, events, queries, ordered, cached } = current.members;
 		this.kind = data.kind;
 		this.#data = data;
 		this.#version = current.version + 1;
@@ -347,6 +354,8 @@ class Draft {
 			keyed: new Map(keyed),
 			events: new Map(events),
 			queries,
+			ordered,
+			cached,
 		};
 		this.#ticks = new Map(current.ticks.map(({ name, label, gives }) => [name, { label, gives }]));
 		this.#images = new Map(sameTicks(current.ticks));

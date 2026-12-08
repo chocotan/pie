@@ -28,20 +28,27 @@ function credentialServerUrl(credential: ApiKeyCredential | undefined): string |
 	return typeof value === "string" && value.trim() ? normalizeLlamaServerUrl(value) : undefined;
 }
 
+/** The server URL from the stored credential, else from `LLAMA_BASE_URL`. */
+function configuredServerUrl(
+	credential: ApiKeyCredential | undefined,
+	envServerUrl: string | undefined,
+): string | undefined {
+	const configured = credentialServerUrl(credential) ?? envServerUrl?.trim();
+	return configured ? normalizeLlamaServerUrl(configured) : undefined;
+}
+
 async function resolveServerUrl(
 	ctx: AuthContext,
 	credential: ApiKeyCredential | undefined,
 ): Promise<string | undefined> {
-	const configured = credentialServerUrl(credential) ?? (await ctx.env("LLAMA_BASE_URL"))?.trim();
-	return configured ? normalizeLlamaServerUrl(configured) : undefined;
+	return configuredServerUrl(credential, await ctx.env("LLAMA_BASE_URL"));
 }
 
 function modelIsSelectable(model: LlamaModelInfo, routerAutoload: boolean): boolean {
 	if (model.status.value === "loaded") return true;
 	// llama.cpp reports idle-slept models as "sleeping"; requests wake them automatically.
 	if (model.status.value === "sleeping") return true;
-	// Unloaded presets are routable only when llama.cpp router autoload can load them on first use.
-	return routerAutoload && model.status.value === "unloaded" && !model.status.failed && model.source === "preset";
+	return routerAutoload && model.status.value === "unloaded" && !model.status.failed;
 }
 
 async function routerAutoloadEnabled(
@@ -49,7 +56,7 @@ async function routerAutoloadEnabled(
 	catalog: readonly LlamaModelInfo[],
 	signal: AbortSignal,
 ): Promise<boolean> {
-	if (!catalog.some((model) => model.status.value === "unloaded" && model.source === "preset")) return false;
+	if (!catalog.some((model) => model.status.value === "unloaded")) return false;
 	try {
 		return (await client.props({ signal })).models_autoload === true;
 	} catch {
@@ -74,7 +81,8 @@ function contextWindowOf(model: LlamaModelInfo, cachedContextWindow?: number): n
 	const configuredContext = configuredContextWindow(model);
 	if (configuredContext) return configuredContext;
 	if (cachedContextWindow && cachedContextWindow > 0) return cachedContextWindow;
-	const trainingContextWindow = model.meta?.n_ctx_train;
+	// Unloaded models have no `meta`; the router reports their trained context as `context_length`.
+	const trainingContextWindow = model.meta?.n_ctx_train ?? model.context_length;
 	return trainingContextWindow && trainingContextWindow > 0 ? trainingContextWindow : 128000;
 }
 
@@ -254,16 +262,18 @@ export function createLlamaProvider(): LlamaProviderController {
 				}
 			}
 
-			if (!context.allowNetwork || context.signal.aborted || context.credential?.type !== "api_key") return;
-			const serverUrl = credentialServerUrl(context.credential);
+			if (!context.allowNetwork || context.signal.aborted) return;
+			const credential = context.credential?.type === "api_key" ? context.credential : undefined;
+			// Refreshes get no AuthContext; Pi's default one, which resolve() reads, is process.env.
+			const serverUrl = configuredServerUrl(credential, process.env.LLAMA_BASE_URL);
 			if (!serverUrl) return;
-			const client = new LlamaClient(serverUrl, context.credential.key);
+			const client = new LlamaClient(serverUrl, credential?.key ?? process.env.LLAMA_API_KEY);
 			const catalog = await client.list({ signal: context.signal });
 			if (context.signal.aborted) return;
 			const routerAutoload = await routerAutoloadEnabled(client, catalog, context.signal);
 			if (context.signal.aborted) return;
 			const selectable = catalog.filter((model) => modelIsSelectable(model, routerAutoload));
-			// Only loaded models expose their chat template without side effects. Unloaded autoload presets would
+			// Only loaded models expose their chat template without side effects. Unloaded models would
 			// need to be loaded, while querying sleeping models may wake them. Those models remain without thinking
 			// support until they are loaded and a later catalog refresh discovers it. Decision models need no
 			// template, and llama.cpp reports them in the catalog regardless of their status.

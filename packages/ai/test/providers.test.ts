@@ -203,20 +203,22 @@ describe("builtin providers", () => {
 			// #12316
 			["github-copilot", "gpt-5.3-codex"],
 			["github-copilot", "mai-code-2-flash"],
-			["deepseek", "deepseek-v4-pro"],
+			// #12658
+			["deepseek", "deepseek-flash"],
 			["openrouter", "openai/gpt-5.6-terra"],
 		] as const;
 		const unsupported = [
 			["fireworks", "accounts/fireworks/models/deepseek-v4p1-flash"],
 			["openai", "gpt-4.1"],
 			["openai", "gpt-5.2"],
-			["anthropic", "claude-sonnet-4-5"],
+			["anthropic", "claude-sonnet-4-6"],
 			["google", "gemini-2.5-pro"],
 			["opencode", "gpt-5.2"],
 			["opencode", "claude-sonnet-4-5"],
 			["github-copilot", "claude-sonnet-4.6"],
 			["github-copilot", "grok-4.7"],
-			["deepseek", "deepseek-flash"],
+			// #12658
+			["deepseek", "deepseek-v4-pro"],
 			["openrouter", "anthropic/claude-opus-5"],
 			["openrouter", "moonshotai/kimi-k3"],
 			["openrouter", "openai/gpt-5.6-terra:batch"],
@@ -228,7 +230,8 @@ describe("builtin providers", () => {
 			);
 		}
 		for (const [provider, modelId] of unsupported) {
-			expect(models.getModel(provider, modelId), `${provider}/${modelId}`).not.toHaveProperty(
+			// Refreshed catalogs can retire these models; none may advertise the capability.
+			expect(models.getModel(provider, modelId) ?? {}, `${provider}/${modelId}`).not.toHaveProperty(
 				"compat.supportsMidConvoSystemMessages",
 			);
 		}

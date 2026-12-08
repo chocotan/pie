@@ -669,11 +669,27 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 							transcripts.set(record.id, [...child.messages]);
 							for (const entry of child.sessionManager.getEntries().slice(usageStart)) {
 								if (entry.type === "message" && entry.message.role === "assistant")
-									pi.appendUsage("subagent", entry.message.provider, entry.message.model, entry.message.usage);
+									pi.appendUsage({
+										kind: "subagent",
+										provider: entry.message.provider,
+										model: entry.message.model,
+										usage: entry.message.usage,
+									});
 								else if (entry.type === "usage")
-									pi.appendUsage("subagent", entry.provider, entry.model, entry.usage);
+									pi.appendUsage({
+										kind: "subagent",
+										provider: entry.provider,
+										model: entry.model,
+										usage: entry.usage,
+										note: entry.note,
+									});
 								else if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage)
-									pi.appendUsage("subagent_summary", model.provider, model.id, entry.usage);
+									pi.appendUsage({
+										kind: "subagent_summary",
+										provider: model.provider,
+										model: model.id,
+										usage: entry.usage,
+									});
 							}
 							child.dispose();
 						}
