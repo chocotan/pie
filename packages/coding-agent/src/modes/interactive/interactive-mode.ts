@@ -159,6 +159,7 @@ import { playArmin3d } from "./components/easter-egg-3d.lazy.ts";
 import { ExtensionEditorComponent } from "./components/extension-editor.ts";
 import { ExtensionInputComponent } from "./components/extension-input.ts";
 import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
+import { FloatingWidgetContainer } from "./components/floating-widget-container.ts";
 import { FooterComponent, formatTokens } from "./components/footer.ts";
 import { formatKeyText, keyDisplayText, keyHint, keyText, rawKeyHint } from "./components/keybinding-hints.ts";
 import { LoginDialogComponent } from "./components/login-dialog.ts";
@@ -696,7 +697,7 @@ export class InteractiveMode {
 	private extensionWidgetsBelow = new Map<string, Component & { dispose?(): void }>();
 	private extensionWidgetsFloating = new Map<string, Component & { dispose?(): void }>();
 	private floatingWidgetOrders = new Map<string, number>();
-	private readonly floatingWidgetContainer = new Container();
+	private readonly floatingWidgetContainer: FloatingWidgetContainer;
 	private floatingWidgetOverlay: OverlayHandle | undefined;
 	private widgetContainerAbove!: Container;
 	private widgetContainerBelow!: Container;
@@ -766,6 +767,7 @@ export class InteractiveMode {
 			fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
 		});
 		this.ui = createInteractiveTuiReference(() => this.renderer);
+		this.floatingWidgetContainer = new FloatingWidgetContainer(this.ui.terminal);
 		this.ui.setClearOnShrink(this.settingsManager.getClearOnShrink());
 		this.headerContainer = new Container();
 		this.loadedResourcesContainer = new Container();

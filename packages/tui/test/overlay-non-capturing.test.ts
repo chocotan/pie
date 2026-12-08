@@ -1,7 +1,9 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
+import { ScrollView } from "../src/components/scroll-view.ts";
 import type { Component, Focusable } from "../src/tui.ts";
 import { Container, type TUI } from "../src/tui.ts";
+import { TuiAltScreen } from "../src/tui-alt-screen.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
@@ -53,6 +55,152 @@ async function renderAndFlush(tui: TUI, terminal: VirtualTerminal): Promise<void
 }
 
 describe("TUI overlay non-capturing", () => {
+	describe("empty overlay visibility", () => {
+		for (const Tui of [TuiMainScreen, TuiAltScreen]) {
+			describe(Tui.name, () => {
+				it("remeasures empty non-capturing overlays after content changes and terminal resize", async () => {
+					const terminal = new VirtualTerminal(20, 6);
+					const tui = new Tui(terminal);
+					const lines = ["ONE", "TWO", "THREE", "FOUR"];
+					const overlay = new Container();
+					overlay.render = () => (lines.length > terminal.rows / 2 ? [] : lines);
+					tui.addChild(new EmptyContent());
+					tui.start();
+					try {
+						const handle = tui.showOverlay(overlay, { anchor: "top-right", width: 5, nonCapturing: true });
+						assert.strictEqual(handle.getBounds(), undefined);
+						assert.strictEqual(tui.hasOverlay(), true, "unmeasured overlays must still count");
+						await renderAndFlush(tui, terminal);
+						assert.strictEqual(handle.getBounds()?.height, 0);
+						assert.strictEqual(tui.hasOverlay(), false);
+
+						lines.splice(1);
+						await renderAndFlush(tui, terminal);
+						assert.strictEqual(handle.getBounds()?.height, 1);
+						assert.strictEqual(tui.hasOverlay(), true);
+						assert.ok(terminal.getViewport()[0]?.includes("ONE"));
+
+						lines.push("TWO", "THREE", "FOUR");
+						await renderAndFlush(tui, terminal);
+						assert.strictEqual(handle.getBounds()?.height, 0);
+						assert.strictEqual(tui.hasOverlay(), false);
+						assert.ok(terminal.getViewport().every((line) => !line.includes("ONE")));
+
+						terminal.resize(20, 10);
+						await terminal.waitForRender();
+						assert.strictEqual(handle.getBounds()?.height, 4);
+						assert.strictEqual(tui.hasOverlay(), true);
+						assert.ok(terminal.getViewport()[0]?.includes("ONE"));
+
+						terminal.resize(20, 6);
+						await terminal.waitForRender();
+						assert.strictEqual(handle.getBounds()?.height, 0);
+						assert.strictEqual(tui.hasOverlay(), false);
+					} finally {
+						tui.stop();
+					}
+				});
+
+				for (const action of ["setHidden", "hide"] as const) {
+					it(`does not revive an empty overlay after ${action}`, async () => {
+						const terminal = new VirtualTerminal(20, 6);
+						const tui = new Tui(terminal);
+						const lines: string[] = [];
+						tui.addChild(new EmptyContent());
+						tui.start();
+						try {
+							const handle = tui.showOverlay(new StaticOverlay(lines), { nonCapturing: true });
+							await renderAndFlush(tui, terminal);
+							assert.strictEqual(handle.getBounds()?.height, 0);
+							assert.strictEqual(tui.hasOverlay(), false);
+
+							if (action === "hide") handle.hide();
+							else handle.setHidden(true);
+							lines.push("RESTORED");
+							terminal.resize(30, 10);
+							await renderAndFlush(tui, terminal);
+							assert.strictEqual(handle.getBounds(), undefined);
+							assert.strictEqual(tui.hasOverlay(), false);
+							assert.ok(terminal.getViewport().every((line) => !line.includes("RESTORED")));
+						} finally {
+							tui.stop();
+						}
+					});
+				}
+
+				it("still counts empty capturing overlays and nonempty non-capturing overlays", async () => {
+					const terminal = new VirtualTerminal(20, 6);
+					const tui = new Tui(terminal);
+					const capturing = new FocusableOverlay([]);
+					tui.addChild(new EmptyContent());
+					tui.start();
+					try {
+						tui.showOverlay(new EmptyContent(), { nonCapturing: true });
+						await renderAndFlush(tui, terminal);
+						assert.strictEqual(tui.hasOverlay(), false);
+
+						const handle = tui.showOverlay(capturing);
+						assert.strictEqual(tui.hasOverlay(), true);
+						await renderAndFlush(tui, terminal);
+						assert.strictEqual(handle.getBounds()?.height, 0);
+						assert.strictEqual(tui.hasOverlay(), true);
+						assert.strictEqual(capturing.focused, true);
+						terminal.sendInput("x");
+						assert.deepStrictEqual(capturing.inputs, ["x"]);
+						handle.hide();
+						assert.strictEqual(tui.hasOverlay(), false);
+
+						tui.showOverlay(new StaticOverlay(["VISIBLE"]), { nonCapturing: true });
+						await renderAndFlush(tui, terminal);
+						assert.strictEqual(tui.hasOverlay(), true);
+					} finally {
+						tui.stop();
+					}
+				});
+			});
+		}
+
+		it("allows fullscreen scrollbar dragging and scroll-view text selection below an empty overlay", async () => {
+			const terminal = new VirtualTerminal(20, 10);
+			const copied: string[] = [];
+			const tui = new TuiAltScreen(terminal, undefined, undefined, {
+				copyOnSelect: false,
+				copySelection: async (text) => {
+					copied.push(text);
+					return true;
+				},
+			});
+			const scrollView = new ScrollView(
+				new StaticOverlay(Array.from({ length: 50 }, (_, index) => `line ${index + 1}`)),
+				{ primary: true, scrollbar: "always" },
+			);
+			tui.setLayoutRoot(scrollView);
+			tui.start();
+			try {
+				tui.showOverlay(new EmptyContent(), { nonCapturing: true });
+				await renderAndFlush(tui, terminal);
+				terminal.sendInput("\x1b[<0;20;6M");
+				assert.strictEqual(scrollView.scrollTop, 20);
+				terminal.sendInput("\x1b[<32;20;10M");
+				terminal.sendInput("\x1b[<0;20;10m");
+				await renderAndFlush(tui, terminal);
+				assert.strictEqual(scrollView.scrollTop, 40);
+
+				terminal.sendInput("\x1b[<0;1;2M");
+				terminal.sendInput("\x1b[<32;4;3M");
+				terminal.sendInput("\x1b[<0;4;3m");
+				await renderAndFlush(tui, terminal);
+				assert.strictEqual(tui.hasActiveSelection(), true);
+				tui.scrollBy(-1);
+				await renderAndFlush(tui, terminal);
+				assert.strictEqual(await tui.copyActiveSelectionToClipboard(), true);
+				assert.deepStrictEqual(copied, ["line 42\nline"]);
+			} finally {
+				tui.stop();
+			}
+		});
+	});
+
 	describe("focus management", () => {
 		it("non-capturing overlay preserves focus on creation", async () => {
 			const terminal = new VirtualTerminal(80, 24);

@@ -978,9 +978,11 @@ export abstract class TuiBase extends Container implements TUI {
 		if (!this.stopped) this.terminal.hideCursor();
 	}
 
-	/** Check if there are any visible overlays */
+	/** Check if there are visible overlays, excluding measured empty non-capturing overlays. */
 	hasOverlay(): boolean {
-		return this.overlayStack.some((o) => this.isOverlayVisible(o));
+		return this.overlayStack.some(
+			(o) => this.isOverlayVisible(o) && (!o.options?.nonCapturing || o.bounds?.height !== 0),
+		);
 	}
 
 	/** Check if the focused component is a visible overlay */

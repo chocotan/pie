@@ -35,6 +35,7 @@
 - Tool and thinking headers, user messages, and subagent rows show their time on the right edge (`HH:MM` today, `Nh ago`/`Nd ago` earlier); subagent panel rows and details pair the start time with the elapsed time.
 - Changed thinking and tool rows: a thought stays collapsed with a one-line preview of its latest content while it streams, one click anywhere in an expanded tool or thought collapses it while a drag still selects text, and user messages, assistant messages, thinking headers, and tool headers show when they happened (`HH:MM` for today, `Nh ago` or `Nd ago` for earlier days).
 - Todo and the combined Background floating panel each show at most five items, with a view-all entrance for the remaining records.
+- The right-hand floating widget stack hides automatically when its width exceeds 60% or its full height exceeds 50% of the terminal. It returns when space permits, preserving manually closed panels; detail overlays and other dialogs are unaffected.
 - Background task and subagent completion notifications now show compact, expandable status summaries instead of transport type names and raw JSON.
 - Background task and subagent completion notifications now steer active runs so the parent can adapt its next step, and `steeringMode` defaults to `all` so simultaneous steering messages are delivered in one model request.
 

@@ -6,6 +6,7 @@ import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { createReadToolDefinition } from "../src/core/tools/read.ts";
 import { AssistantMessageComponent } from "../src/modes/interactive/components/assistant-message.ts";
+import { FloatingWidgetContainer } from "../src/modes/interactive/components/floating-widget-container.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { createInteractiveTui, InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme, type Theme } from "../src/modes/interactive/theme/theme.ts";
@@ -129,73 +130,118 @@ describe("native UI regressions", () => {
 		expect(prototype.renderToolExpansionHint.call(context, 80)).toEqual([]);
 	});
 
-	it("stacks floating widgets without changing focus or jumping order on refresh", async () => {
-		const terminal = new VirtualTerminal(100, 24);
-		const ui = createInteractiveTui({
-			tuiMode: "fullscreen",
-			terminal,
-			showHardwareCursor: false,
-			logDirectory: "/tmp",
-		});
-		const editor = { focused: false, render: () => ["Composer"], invalidate: () => {}, handleInput: vi.fn() };
-		const context = {
-			ui,
-			widgetContainerAbove: new Container(),
-			widgetContainerBelow: new Container(),
-			floatingWidgetContainer: new Container(),
-			extensionWidgetsAbove: new Map<string, Component>(),
-			extensionWidgetsBelow: new Map<string, Component>(),
-			extensionWidgetsFloating: new Map<string, Component>(),
-			floatingWidgetOrders: new Map<string, number>(),
-			floatingWidgetOverlay: undefined as ReturnType<TUI["showOverlay"]> | undefined,
-			renderWidgets() {
-				prototype.renderWidgets.call(context);
-			},
-			renderFloatingWidgets() {
-				prototype.renderFloatingWidgets.call(context);
-			},
-			renderWidgetContainer() {},
-		};
-		const prototype = InteractiveMode.prototype as unknown as {
-			renderWidgets(this: typeof context): void;
-			renderFloatingWidgets(this: typeof context): void;
-			setExtensionWidget(
-				this: typeof context,
-				key: string,
-				content: string[] | undefined,
-				options?: { placement: "floating"; order: number },
-			): void;
-		};
-		ui.setLayoutRoot(editor);
-		ui.setFocus(editor);
-		ui.start();
-		try {
-			for (const [key, order] of [
-				["Subagents", 20],
-				["Todo", 10],
-				["Subagents", 20],
-			] as const)
-				prototype.setExtensionWidget.call(context, key, [key], { placement: "floating", order });
-			await terminal.waitForRender();
-			let screen = terminal.getViewport();
-			const todoRow = screen.findIndex((line) => line.includes("Todo"));
-			const subagentRow = screen.findIndex((line) => line.includes("Subagents"));
-			expect(todoRow).toBeGreaterThanOrEqual(0);
-			expect(subagentRow).toBeGreaterThan(todoRow);
-			expect(ui.getFocusedComponent()).toBe(editor);
-			terminal.sendInput("draft");
-			expect(editor.handleInput).toHaveBeenCalledWith("draft");
-			prototype.setExtensionWidget.call(context, "Todo", undefined);
-			await terminal.waitForRender();
-			screen = terminal.getViewport();
-			expect(screen.findIndex((line) => line.includes("Subagents"))).toBe(todoRow);
-			expect(screen.join("\n")).not.toContain("Todo");
-			prototype.setExtensionWidget.call(context, "Subagents", undefined);
-			expect(context.floatingWidgetOverlay).toBeUndefined();
-		} finally {
-			ui.stop();
-		}
-	});
+	it.each(["regular", "fullscreen"] as const)(
+		"stacks and auto-hides floating widgets without losing focus (%s)",
+		async (tuiMode) => {
+			const terminal = new VirtualTerminal(100, 24);
+			const ui = createInteractiveTui({
+				tuiMode,
+				terminal,
+				showHardwareCursor: false,
+				logDirectory: "/tmp",
+			});
+			const editor = { focused: false, render: () => ["Composer"], invalidate: () => {}, handleInput: vi.fn() };
+			const context = {
+				ui,
+				widgetContainerAbove: new Container(),
+				widgetContainerBelow: new Container(),
+				floatingWidgetContainer: new FloatingWidgetContainer(ui.terminal),
+				extensionWidgetsAbove: new Map<string, Component>(),
+				extensionWidgetsBelow: new Map<string, Component>(),
+				extensionWidgetsFloating: new Map<string, Component>(),
+				floatingWidgetOrders: new Map<string, number>(),
+				floatingWidgetOverlay: undefined as ReturnType<TUI["showOverlay"]> | undefined,
+				renderWidgets() {
+					prototype.renderWidgets.call(context);
+				},
+				renderFloatingWidgets() {
+					prototype.renderFloatingWidgets.call(context);
+				},
+				renderWidgetContainer() {},
+			};
+			const prototype = InteractiveMode.prototype as unknown as {
+				renderWidgets(this: typeof context): void;
+				renderFloatingWidgets(this: typeof context): void;
+				setExtensionWidget(
+					this: typeof context,
+					key: string,
+					content: string[] | undefined,
+					options?: { placement: "floating"; order: number },
+				): void;
+			};
+			ui.addChild(editor);
+			ui.setFocus(editor);
+			ui.start();
+			try {
+				for (const [key, order] of [
+					["Subagents", 20],
+					["Todo", 10],
+					["Subagents", 20],
+				] as const)
+					prototype.setExtensionWidget.call(context, key, [key], { placement: "floating", order });
+				await terminal.waitForRender();
+				let screen = terminal.getViewport();
+				const todoRow = screen.findIndex((line) => line.includes("Todo"));
+				const subagentRow = screen.findIndex((line) => line.includes("Subagents"));
+				expect(todoRow).toBeGreaterThanOrEqual(0);
+				expect(subagentRow).toBeGreaterThan(todoRow);
+				expect(ui.getFocusedComponent()).toBe(editor);
+				terminal.sendInput("draft");
+				expect(editor.handleInput).toHaveBeenCalledWith("draft");
+				const overlay = context.floatingWidgetOverlay;
+				terminal.resize(46, 24);
+				await terminal.waitForRender();
+				expect(terminal.getViewport().join("\n")).not.toMatch(/Todo|Subagents/);
+				expect(ui.hasOverlay()).toBe(false);
+				expect(ui.getFocusedComponent()).toBe(editor);
+				const detail = ui.showOverlay(new Text("Detail remains visible", 0, 0), { width: 30, row: 5, col: 0 });
+				await terminal.waitForRender();
+				expect(terminal.getViewport().join("\n")).toContain("Detail remains visible");
+				expect(ui.hasOverlay()).toBe(true);
+				detail.hide();
+				terminal.resize(47, 24);
+				await terminal.waitForRender();
+				expect(terminal.getViewport().join("\n")).toContain("Todo");
+				expect(terminal.getViewport().join("\n")).toContain("Subagents");
+				expect(context.floatingWidgetOverlay).toBe(overlay);
+
+				terminal.resize(100, 24);
+				prototype.setExtensionWidget.call(context, "Todo", ["Todo", "one", "two", "three"], {
+					placement: "floating",
+					order: 10,
+				});
+				prototype.setExtensionWidget.call(context, "Subagents", ["Subagents", "four", "five", "six"], {
+					placement: "floating",
+					order: 20,
+				});
+				terminal.resize(100, 17);
+				await terminal.waitForRender();
+				expect(terminal.getViewport().join("\n")).not.toMatch(/Todo|Subagents/);
+				expect(ui.hasOverlay()).toBe(false);
+				terminal.resize(100, 18);
+				await terminal.waitForRender();
+				expect(terminal.getViewport().join("\n")).toContain("Todo");
+				expect(terminal.getViewport().join("\n")).toContain("Subagents");
+				expect(ui.hasOverlay()).toBe(true);
+				expect(context.floatingWidgetOverlay).toBe(overlay);
+				expect(ui.getFocusedComponent()).toBe(editor);
+				terminal.resize(100, 24);
+				prototype.setExtensionWidget.call(context, "Todo", undefined);
+				await terminal.waitForRender();
+				screen = terminal.getViewport();
+				expect(screen.findIndex((line) => line.includes("Subagents"))).toBe(todoRow);
+				expect(screen.join("\n")).not.toContain("Todo");
+				prototype.setExtensionWidget.call(context, "Subagents", undefined);
+				expect(context.floatingWidgetOverlay).toBeUndefined();
+				terminal.resize(46, 18);
+				terminal.resize(100, 24);
+				await terminal.waitForRender();
+				expect(terminal.getViewport().join("\n")).not.toMatch(/Todo|Subagents/);
+			} finally {
+				ui.stop();
+			}
+		},
+	);
 	it("closing a lower non-capturing overlay does not close the detail above it", async () => {
 		const hideTodo = vi.fn();
 		const hideDetail = vi.fn();
