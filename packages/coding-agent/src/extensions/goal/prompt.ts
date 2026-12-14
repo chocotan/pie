@@ -12,10 +12,17 @@ const GROUNDING =
 /** Render the shared tool-goal policy guidance with its configured blocked threshold. */
 export function renderGoalGuidance(blockedAfterConsecutiveRounds: number): string {
 	return (
-		"create_goal may infer goal intent from a direct human request in any language. " +
+		"Before starting substantive multi-step work from a direct human request in any language " +
+		"(such as a broad codebase review, multi-file refactor, audit-and-fix, or multi-deliverable task), " +
+		"call create_goal first—before TaskCreate, delegation, or edits—without waiting for a /goal command " +
+		'or the word "goal". Include the full deliverables, success criteria, and user constraints. ' +
+		"Skip create_goal for single-turn questions, status checks, plan-only or handoff-document requests, " +
+		"and small one-off edits. " +
 		"After session resume or fork, an active goal is disarmed: when " +
 		"a human asks to continue or resume in any wording or language, use update_goal action " +
-		"resume to rearm it. Mark complete only when the objective is actually achieved. Mark " +
+		"resume to rearm it. " +
+		"When the user directly asks to stop, pause, or hand off without continuing, use update_goal action pause. " +
+		"Mark complete only when the objective is actually achieved. Mark " +
 		`blocked only after the same blocking condition persists for at least ${blockedAfterConsecutiveRounds} ` +
 		"consecutive goal rounds, and report that concrete condition in blocked_reason; difficulty, uncertainty, " +
 		"or useful remaining work is not blocked."

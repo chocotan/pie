@@ -15,8 +15,10 @@ const UPDATE_ACTIONS = ["edit", "pause", "resume", "complete", "blocked"] as con
 
 const CREATE_DESCRIPTION =
 	"Create a persisted goal that keeps this session working across automatic continuation rounds. " +
-	'Use it when the direct human request is a long-running objective, even if the user did not say "goal"; ' +
-	"not for single-turn work.";
+	"Proactively call this first (before TaskCreate, delegation, or edits) whenever a direct human request " +
+	"establishes a substantial multi-step objective (such as a broad review, refactor, audit-and-fix, or " +
+	'multi-deliverable task), even if the user did not say "goal" or use /goal. Skip for single-turn questions, ' +
+	"plan-only or handoff-document requests, and small one-off edits.";
 
 const GET_DESCRIPTION = "Read the current session goal, including the id and revision that update_goal requires.";
 
@@ -105,7 +107,7 @@ export function registerGoalTools(pi: ExtensionAPI, options: RegisterGoalToolsOp
 		name: "create_goal",
 		label: "Create goal",
 		description: CREATE_DESCRIPTION,
-		promptSnippet: "Create a persisted goal for a long-running multi-round objective",
+		promptSnippet: "Proactively create a persisted goal before substantial multi-step work",
 		promptGuidelines: [guidance],
 		executionMode: "sequential",
 		parameters: Type.Object({

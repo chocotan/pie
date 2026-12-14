@@ -11,6 +11,7 @@ import {
 	parseGoalCommand,
 	readGoalState,
 	renderGoal,
+	renderGoalGuidance,
 	renderGoalRoundPrompt,
 	renderWrapupContext,
 } from "../src/extensions/goal/index.ts";
@@ -194,5 +195,11 @@ describe("goal command parser and renderers", () => {
 		expect(renderWrapupContext("Fix all tests")).toContain("<goal_complete>");
 		expect(renderWrapupContext("Fix all tests", "Missing token")).toContain("<goal_blocked>");
 		expect(renderWrapupContext("Fix all tests", "Missing token")).toContain("Missing token");
+
+		const guidance = renderGoalGuidance(3);
+		expect(guidance).toContain("call create_goal first");
+		expect(guidance).toContain("before TaskCreate");
+		expect(guidance).toContain("Skip create_goal for single-turn questions");
+		expect(guidance).toContain("at least 3 consecutive goal rounds");
 	});
 });
