@@ -571,4 +571,62 @@ describe("DSH-style goal extension", () => {
 		// Revision bumped on pause (rev 2) and resume (rev 3), so aborted round (rev 1) must not re-pause it.
 		expect(goal()?.phase).toBe("active");
 	});
+
+	it("stays armed when an earlier boundary handler retries a transient error, and still disarms if retries give up", async () => {
+		let retried = false;
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_start", () => {
+						pi.setNativeRetryEnabled(false);
+					});
+					pi.on("agent_before_settle", (event) => {
+						if (event.outcome === "error" && !retried) {
+							retried = true;
+							return {
+								entries: [
+									...event.entries,
+									{
+										type: "custom_message" as const,
+										customType: "pie.retry-retry",
+										content: "Retry the previous request.",
+										display: false,
+									},
+								],
+								continue: true,
+							};
+						}
+					});
+				},
+				goalPlugin,
+			],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({ mode: "tui", uiContext: createTestUiContext() });
+
+		const currentGoal = () => readGoalState(harness.sessionManager);
+		const roundCount = () =>
+			harness.sessionManager
+				.getBranch()
+				.filter((entry) => entry.type === "custom_message" && entry.customType === GOAL_ROUND_MESSAGE).length;
+
+		harness.setResponses([
+			call("create_goal", { objective: "Survive transient error", max_goal_rounds: 5 }),
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "Transient 500" }),
+			fauxAssistantMessage("Recovered on retry."),
+			// Round 1 runs because retry kept the goal armed; now an unretried error hits -> must disarm
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "Persistent 500" }),
+			fauxAssistantMessage("Unexpected round 2."),
+		]);
+
+		await harness.session.prompt("Start resilient task.");
+		expect(retried).toBe(true);
+		expect(roundCount()).toBe(1);
+		expect(currentGoal()).toMatchObject({ phase: "active", roundsStarted: 1 });
+
+		// Confirm disarmed after the unretried error: a follow-up question starts 0 new rounds
+		harness.setResponses([fauxAssistantMessage("Disarmed after unretried error.")]);
+		await harness.session.prompt("Status?");
+		expect(roundCount()).toBe(1);
+	});
 });

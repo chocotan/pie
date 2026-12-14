@@ -327,10 +327,6 @@ export function createGoalExtension(options: GoalExtensionOptions = {}): Extensi
 			}
 		});
 
-		pi.on("agent_end", () => {
-			pendingWrapup = undefined;
-		});
-
 		pi.on("agent_before_settle", (event, ctx) => {
 			const endedOnLength = lastStopReason === "length";
 			lastStopReason = undefined;
@@ -340,11 +336,13 @@ export function createGoalExtension(options: GoalExtensionOptions = {}): Extensi
 				settleAbort(ctx);
 				return;
 			}
+			// Let earlier boundary handlers (e.g. retry backoff or max-tokens continuation) recover first.
+			if (event.continue) return;
 			if (event.outcome === "error") {
 				store.disarm(ctx.sessionManager);
 				return;
 			}
-			if (event.outcome !== "completed" || event.continue) return;
+			if (event.outcome !== "completed") return;
 			if (endedOnLength) {
 				store.disarm(ctx.sessionManager);
 				return;
