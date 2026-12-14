@@ -1,21 +1,20 @@
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { TUI, TuiMouseEvent } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionManager } from "../../src/core/session-manager.ts";
-import goalPlugin, { GOAL_STATE_ENTRY, type GoalRecord } from "../../src/extensions/goal/index.ts";
+import {
+	createGoalExtension,
+	GOAL_CHANGE_VERSION,
+	GOAL_ROUND_MESSAGE,
+	GOAL_STATE_ENTRY,
+	type GoalChangeMeta,
+	readGoalState,
+} from "../../src/extensions/goal/index.ts";
 import tasksPlugin from "../../src/extensions/tasks/index.ts";
 import { initTheme, theme } from "../../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../src/utils/ansi.ts";
 import { createHarness, createTestUiContext, type Harness } from "./harness.ts";
 
-const goal = (status: GoalRecord["status"] = "active"): GoalRecord => ({
-	objective: "Ship the release",
-	status,
-	rounds: 0,
-	maxRounds: 1,
-	createdAt: 1,
-	updatedAt: 1,
-});
 const close: TuiMouseEvent = {
 	type: "click",
 	button: "left",
@@ -31,14 +30,32 @@ const close: TuiMouseEvent = {
 	clickCount: 1,
 };
 
+function createChange(objective: string, maxGoalRounds = 1): GoalChangeMeta {
+	return {
+		kind: "goal/change",
+		version: GOAL_CHANGE_VERSION,
+		operation: "create",
+		goal: { id: "goal-seed", revision: 1, objective, phase: "active", maxGoalRounds },
+		roundsStarted: 0,
+		createdAt: 1,
+		updatedAt: 1,
+	};
+}
+
 describe("goal/Todo widget lifecycle", () => {
 	const harnesses: Harness[] = [];
 	beforeEach(() => initTheme("dark"));
 	afterEach(() => {
 		while (harnesses.length) harnesses.pop()?.cleanup();
 	});
-	const setup = async (sessionManager = SessionManager.inMemory()) => {
-		const harness = await createHarness({ extensionFactories: [goalPlugin, tasksPlugin], sessionManager });
+	const setup = async (
+		sessionManager = SessionManager.inMemory(),
+		goalOptions: Parameters<typeof createGoalExtension>[0] = { driveOnCommand: false },
+	) => {
+		const harness = await createHarness({
+			extensionFactories: [createGoalExtension(goalOptions), tasksPlugin],
+			sessionManager,
+		});
 		harnesses.push(harness);
 		const uiContext = createTestUiContext();
 		const setWidget = vi.spyOn(uiContext, "setWidget");
@@ -67,54 +84,74 @@ describe("goal/Todo widget lifecycle", () => {
 			command: (name: string, args = "") =>
 				harness.session.extensionRunner
 					.getCommand(name)!
-					.handler(args, harness.session.extensionRunner.createCommandContext()),
+					.handler(args, harness.session.extensionRunner.createCommandContext("interactive")),
 		};
 	};
 
 	it("refreshes on goal tools without tasks and retains tasks when the goal is cleared", async () => {
 		const ui = await setup();
 		expect(ui.setWidget.mock.lastCall?.[1]).toBeUndefined();
-		await ui.tool("GoalSet", { objective: "Ship the release", maxRounds: 3 });
-		expect(ui.text()).toContain("Goal · active · 0/3 rounds");
-		expect(ui.text()).toContain("Ship the release");
-		expect(ui.text()).toContain("No tasks");
-		await ui.tool("GoalUpdate", { action: "pause" });
+		ui.harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("create_goal", { objective: "Ship the release", max_goal_rounds: 3 }), {
+				stopReason: "toolUse",
+			}),
+			() => {
+				expect(ui.text()).toContain("Goal · active · 0/3 rounds");
+				expect(ui.text()).toContain("Ship the release");
+				expect(ui.text()).toContain("No tasks");
+				const current = readGoalState(ui.harness.sessionManager)!;
+				return fauxAssistantMessage(
+					fauxToolCall("update_goal", { goal_id: current.id, revision: current.revision, action: "pause" }),
+					{ stopReason: "toolUse" },
+				);
+			},
+			fauxAssistantMessage("Paused as requested."),
+		]);
+		await ui.harness.session.prompt("Create and pause the release goal");
 		expect(ui.text()).toContain("Goal · paused · 0/3 rounds");
-		await ui.tool("GoalUpdate", { action: "resume" });
+
+		await ui.command("goal", "resume");
 		expect(ui.text()).toContain("Goal · active · 0/3 rounds");
-		await ui.tool("GoalUpdate", { action: "complete" });
+
+		ui.harness.setResponses([
+			() => {
+				const current = readGoalState(ui.harness.sessionManager)!;
+				return fauxAssistantMessage(
+					fauxToolCall("update_goal", { goal_id: current.id, revision: current.revision, action: "complete" }),
+					{ stopReason: "toolUse" },
+				);
+			},
+			fauxAssistantMessage("Completed."),
+		]);
+		await ui.harness.session.prompt("Mark the goal complete");
 		expect(ui.text()).toContain("Goal · complete · 0/3 rounds");
-		await ui.tool("GoalSet", { objective: "Verify another release" });
-		expect(ui.text()).toContain("Verify another release");
+
 		await ui.tool("TaskCreate", { subject: "Verify artifacts", description: "Run local checks" });
-		await ui.tool("GoalUpdate", { action: "clear" });
+		await ui.command("goal", "clear");
 		expect(ui.text()).toContain("Verify artifacts");
 		expect(ui.text()).not.toContain("Goal ·");
 		await ui.tool("TaskUpdate", { taskId: "1", status: "deleted" });
 		expect(ui.setWidget.mock.lastCall?.[1]).toBeUndefined();
 	});
 
-	it("refreshes command changes immediately, including objective replacement and clearing", async () => {
+	it("refreshes command changes immediately, including edit, pause, resume, and clear", async () => {
 		const ui = await setup();
 		await ui.command("goal", "First objective");
 		expect(ui.text()).toContain("First objective");
-		await ui.command("goal", "Updated objective");
+		expect(ui.text()).toContain("Goal · active · 0/256 rounds");
+		await ui.command("goal", "edit Updated objective");
 		expect(ui.text()).toContain("Updated objective");
-		for (const [verb, status] of [
-			["pause", "paused"],
-			["resume", "active"],
-			["complete", "complete"],
-		]) {
-			await ui.command("goal", verb);
-			expect(ui.text()).toContain(`Goal · ${status} · 0/64 rounds`);
-		}
+		await ui.command("goal", "pause");
+		expect(ui.text()).toContain("Goal · paused · 0/256 rounds");
+		await ui.command("goal", "resume");
+		expect(ui.text()).toContain("Goal · active · 0/256 rounds");
 		await ui.command("goal", "clear");
 		expect(ui.setWidget.mock.lastCall?.[1]).toBeUndefined();
 	});
 
-	it("refreshes committed rounds before the next request and the cap pause after settling", async () => {
-		const ui = await setup();
-		await ui.tool("GoalSet", { objective: "Finish the release", maxRounds: 1 });
+	it("refreshes committed rounds before the next request and the round-limit block after settling", async () => {
+		const ui = await setup(SessionManager.inMemory(), { defaultMaxGoalRounds: 1, driveOnCommand: false });
+		await ui.command("goal", "Finish the release");
 		ui.harness.setResponses([
 			fauxAssistantMessage("First pass"),
 			() => {
@@ -123,29 +160,27 @@ describe("goal/Todo widget lifecycle", () => {
 			},
 		]);
 		await ui.harness.session.prompt("Continue the release");
-		expect(ui.text()).toContain("Goal · paused · 1/1 rounds");
-		await ui.tool("GoalUpdate", { action: "resume" });
-		expect(ui.text()).toContain("Goal · active · 1/65 rounds");
+		expect(ui.text()).toContain("Goal · blocked · 1/1 rounds");
 	});
 
 	it("preserves dismissal through goal changes and boundaries until /tasks or /todos reopens it", async () => {
-		const ui = await setup();
-		await ui.tool("GoalSet", { objective: "Ship the release", maxRounds: 1 });
+		const ui = await setup(SessionManager.inMemory(), { defaultMaxGoalRounds: 1, driveOnCommand: false });
+		await ui.command("goal", "Ship the release");
 		const panel = ui.panel();
 		panel.render(80);
 		panel.handleMouse?.(close);
 		expect(ui.setWidget.mock.lastCall?.[1]).toBeUndefined();
-		await ui.tool("GoalUpdate", { action: "pause" });
-		await ui.tool("GoalUpdate", { action: "resume" });
+		await ui.command("goal", "pause");
+		await ui.command("goal", "resume");
 		ui.harness.setResponses([fauxAssistantMessage("First pass"), fauxAssistantMessage("Second pass")]);
 		await ui.harness.session.prompt("Continue");
 		expect(ui.setWidget.mock.lastCall?.[1]).toBeUndefined();
 		await ui.command("tasks");
-		expect(ui.text()).toContain("Goal · paused · 1/1 rounds");
+		expect(ui.text()).toContain("Goal · blocked · 1/1 rounds");
 		const reopened = ui.panel();
 		reopened.render(80);
 		reopened.handleMouse?.(close);
-		await ui.tool("GoalUpdate", { action: "clear" });
+		await ui.command("goal", "clear");
 		await ui.command("goal", "Replacement objective");
 		expect(ui.setWidget.mock.lastCall?.[1]).toBeUndefined();
 		await ui.command("todos");
@@ -154,27 +189,44 @@ describe("goal/Todo widget lifecycle", () => {
 
 	it("restores goal-only panels on resume, reload, and tree navigation", async () => {
 		const manager = SessionManager.inMemory();
-		const first = manager.appendCustomEntry(GOAL_STATE_ENTRY, { goal: goal() });
-		const second = manager.appendCustomEntry(GOAL_STATE_ENTRY, {
-			goal: { ...goal("complete"), objective: "Release verified", rounds: 1 },
+		const first = manager.appendCustomEntry(GOAL_STATE_ENTRY, createChange("Ship the release", 2));
+		manager.appendCustomMessageEntry(GOAL_ROUND_MESSAGE, "round 1", false, {
+			kind: "goal",
+			goalId: "goal-seed",
+			revision: 1,
+			round: 1,
 		});
-		const cleared = manager.appendCustomEntry(GOAL_STATE_ENTRY, { goal: null });
+		const second = manager.appendCustomEntry(GOAL_STATE_ENTRY, {
+			kind: "goal/change",
+			version: GOAL_CHANGE_VERSION,
+			operation: "complete",
+			goal: { id: "goal-seed", revision: 2, objective: "Ship the release", phase: "complete", maxGoalRounds: 2 },
+			roundsStarted: 1,
+			createdAt: 1,
+			updatedAt: 2,
+		} satisfies GoalChangeMeta);
+		const cleared = manager.appendCustomEntry(GOAL_STATE_ENTRY, {
+			kind: "goal/change",
+			version: GOAL_CHANGE_VERSION,
+			operation: "clear",
+			cleared: { id: "goal-seed", revision: 3 },
+			clearedAt: 3,
+		} satisfies GoalChangeMeta);
 		manager.branch(first);
 		const ui = await setup(manager);
 		expect(ui.text()).toContain("Ship the release");
-		expect(ui.text()).toContain("Goal · active · 0/1 rounds");
+		expect(ui.text()).toContain("Goal · active · 0/2 rounds");
 		await ui.harness.session.reload();
-		expect(ui.text()).toContain("Goal · active · 0/1 rounds");
+		expect(ui.text()).toContain("Goal · active · 0/2 rounds");
 		await ui.harness.session.navigateTree(second);
-		expect(ui.text()).toContain("Release verified");
-		expect(ui.text()).toContain("Goal · complete · 1/1 rounds");
+		expect(ui.text()).toContain("Goal · complete · 1/2 rounds");
 		await ui.harness.session.navigateTree(cleared);
 		expect(ui.setWidget.mock.lastCall?.[1]).toBeUndefined();
 	});
 
 	it("does not reread the branch or recreate the panel on unchanged turns or rendering", async () => {
 		const ui = await setup();
-		await ui.tool("GoalSet", { objective: "Ship the release" });
+		await ui.command("goal", "Ship the release");
 		const getBranch = vi.spyOn(ui.harness.sessionManager, "getBranch");
 		const count = ui.setWidget.mock.calls.length;
 		ui.text();

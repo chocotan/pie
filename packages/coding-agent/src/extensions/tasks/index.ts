@@ -3,7 +3,13 @@ import { Compile } from "typebox/compile";
 import { StringEnum } from "../../core/extensions/pi-ai-extension-view.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../core/extensions/types.ts";
 import type { ReadonlySessionManager } from "../../core/session-manager.ts";
-import { GOAL_CHANGED_EVENT, GOAL_STATE_ENTRY, type GoalRecord, readGoalState } from "../goal/index.ts";
+import {
+	GOAL_CHANGED_EVENT,
+	GOAL_ROUND_MESSAGE,
+	GOAL_STATE_ENTRY,
+	type GoalRecord,
+	readGoalState,
+} from "../goal/index.ts";
 import { TaskDetailView, TodoPanel } from "./view.ts";
 
 export const TASK_STATE_ENTRY = "pie.tasks";
@@ -172,19 +178,29 @@ export default function tasksPlugin(pi: ExtensionAPI): void {
 			{ placement: "floating", order: 10 },
 		);
 	};
+	const safeReadGoal = (ctx: ExtensionContext): GoalRecord | null => {
+		try {
+			return readGoalState(ctx.sessionManager);
+		} catch {
+			return null;
+		}
+	};
 	const restore = (ctx: ExtensionContext) => {
 		state = readTaskState(ctx.sessionManager);
-		goal = readGoalState(ctx.sessionManager);
+		goal = safeReadGoal(ctx);
 		goalLeafId = ctx.sessionManager.getLeafId();
 		show(ctx);
 	};
 	const refreshGoal = (ctx: ExtensionContext) => {
 		const leaf = ctx.sessionManager.getLeafEntry();
 		let entry = leaf;
-		// Boundary drafts are committed before the next turn or settled notification.
+		// Boundary drafts and admitted rounds are committed before the next turn or settled notification.
 		while (entry && entry.id !== goalLeafId) {
-			if (entry.type === "custom" && entry.customType === GOAL_STATE_ENTRY) {
-				goal = readGoalState(ctx.sessionManager);
+			if (
+				(entry.type === "custom" && entry.customType === GOAL_STATE_ENTRY) ||
+				(entry.type === "custom_message" && entry.customType === GOAL_ROUND_MESSAGE)
+			) {
+				goal = safeReadGoal(ctx);
 				show(ctx);
 				break;
 			}

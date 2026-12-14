@@ -8,11 +8,14 @@ import { type WorkItem, WorkPanel } from "../src/extensions/work-panel.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
-const goal = (status: GoalRecord["status"] = "active"): GoalRecord => ({
+const goal = (phase: GoalRecord["phase"] = "active"): GoalRecord => ({
+	id: "goal-1",
+	revision: 1,
 	objective: "Ship the release",
-	status,
-	rounds: 2,
-	maxRounds: 64,
+	phase,
+	...(phase === "blocked" ? { blockedReason: { code: "round-limit", message: "Round cap reached" } } : {}),
+	roundsStarted: 2,
+	maxGoalRounds: 256,
 	createdAt: 1,
 	updatedAt: 1,
 });
@@ -45,7 +48,7 @@ const tasks = (total: number): TaskState => ({
 describe("goal in Todo panel", () => {
 	beforeEach(() => initTheme("dark"));
 
-	it("renders a goal without tasks and reads updated status, rounds, and removal", () => {
+	it("renders a goal without tasks and reads updated phase, rounds, and removal", () => {
 		let current: GoalRecord | null = goal();
 		const panel = new TodoPanel(
 			{ terminal: { rows: 24 }, requestRender: vi.fn() } as unknown as TUI,
@@ -55,10 +58,10 @@ describe("goal in Todo panel", () => {
 			vi.fn(),
 			() => current,
 		);
-		for (const status of ["active", "paused", "complete"] as const) {
-			current = { ...goal(status), rounds: 3, maxRounds: 65 };
+		for (const phase of ["active", "paused", "blocked", "complete"] as const) {
+			current = { ...goal(phase), roundsStarted: 3, maxGoalRounds: 65 };
 			const text = stripAnsi(panel.render(80).join("\n"));
-			expect(text).toContain(`Goal · ${status} · 3/65 rounds`);
+			expect(text).toContain(`Goal · ${phase} · 3/65 rounds`);
 			expect(text).toContain("Ship the release");
 			expect(text).toContain("No tasks");
 		}
@@ -112,7 +115,7 @@ describe("goal in Todo panel", () => {
 			() => goal(),
 		);
 		const first = panel.render(80).map(stripAnsi);
-		expect(first[1]).toContain("Goal · active · 2/64 rounds");
+		expect(first[1]).toContain("Goal · active · 2/256 rounds");
 		expect(first[1]).toContain("Ship the release");
 		expect(first[2]).toContain("#1 Task 1");
 		panel.handleMouse(mouse(2));
@@ -164,7 +167,7 @@ describe("goal in Todo panel", () => {
 			expect(lines.every((line) => visibleWidth(line) <= width)).toBe(true);
 		}
 		const lines = panel.render(80).map(stripAnsi);
-		expect(lines[1]).toContain("Goal · active · 2/64 rounds");
+		expect(lines[1]).toContain("Goal · active · 2/256 rounds");
 		const objective = lines[rows === 12 ? 1 : 2];
 		expect(objective).toContain("目标 with long release requirements");
 		expect(objective).toContain("…");
@@ -217,7 +220,7 @@ describe("goal in Todo panel", () => {
 			try {
 				await terminal.waitForRender();
 				const rows = terminal.getViewport();
-				expect(rows.join("\n")).toContain("Goal · active · 2/64 rounds");
+				expect(rows.join("\n")).toContain("Goal · active · 2/256 rounds");
 				expect(rows.join("\n")).toContain("Ship the release");
 				if (terminalRows === 12) expect(rows.join("\n")).toContain("#1 Task 1");
 				else {

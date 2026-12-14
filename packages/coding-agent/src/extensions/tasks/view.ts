@@ -69,9 +69,15 @@ export class TodoPanel implements Component {
 		const goalLines = goal
 			? [
 					theme.fg(
-						goal.status === "complete" ? "success" : goal.status === "paused" ? "warning" : "accent",
+						goal.phase === "complete"
+							? "success"
+							: goal.phase === "blocked"
+								? "error"
+								: goal.phase === "paused"
+									? "warning"
+									: "accent",
 						truncateToWidth(
-							`Goal · ${goal.status} · ${goal.rounds}/${goal.maxRounds} rounds${compactGoal ? ` · ${height === 1 ? "view tasks · " : ""}${objective}` : ""}`,
+							`Goal · ${goal.phase} · ${goal.roundsStarted}/${goal.maxGoalRounds} rounds${compactGoal ? ` · ${height === 1 ? "view tasks · " : ""}${objective}` : ""}`,
 							inner,
 							"…",
 						),

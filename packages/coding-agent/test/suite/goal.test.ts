@@ -1,249 +1,574 @@
-import { randomUUID } from "node:crypto";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EventBus } from "../../src/core/event-bus.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { BACKGROUND_ACTIVITY_EVENT } from "../../src/extensions/background/registry.ts";
-import goalPlugin, { GOAL_CHANGED_EVENT, GOAL_STATE_ENTRY, readGoalState } from "../../src/extensions/goal/index.ts";
-import { createSubagentsExtension, SUBAGENT_ENTRY } from "../../src/extensions/subagents/index.ts";
-import tasksPlugin, { readTaskState } from "../../src/extensions/tasks/index.ts";
-import { createHarness, getAssistantTexts, type Harness } from "./harness.ts";
+import goalPlugin, {
+	createGoalExtension,
+	GOAL_CHANGED_EVENT,
+	GOAL_ROUND_MESSAGE,
+	type GoalExtensionOptions,
+	readGoalState,
+} from "../../src/extensions/goal/index.ts";
+import { SUBAGENT_ENTRY } from "../../src/extensions/subagents/index.ts";
+import { createHarness, createTestUiContext, getMessageText, getToolResult, type Harness } from "./harness.ts";
 
-const goal = (status: "active" | "paused" | "complete" = "active") => ({
-	objective: "Ship the release",
-	status,
-	rounds: 0,
-	maxRounds: 3,
-	createdAt: 1,
-	updatedAt: 1,
-});
-describe("goal extension", () => {
+const call = (name: string, args: Parameters<typeof fauxToolCall>[1] = {}) =>
+	fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+
+describe("DSH-style goal extension", () => {
 	const harnesses: Harness[] = [];
-	afterEach(() => {
-		while (harnesses.length > 0) harnesses.pop()?.cleanup();
-	});
-	const setup = async (factories = [goalPlugin]) => {
-		const harness = await createHarness({ extensionFactories: factories });
-		harnesses.push(harness);
-		await harness.session.bindExtensions({});
-		return harness;
-	};
-	const tool = (harness: Harness, name: string) => harness.session.getToolDefinition(name)!;
-	const toolContext = (harness: Harness) => harness.session.extensionRunner.createToolContext("goal-test", undefined);
 
-	it("reads only the active branch and clones the saved goal", () => {
-		const manager = SessionManager.inMemory();
-		const first = manager.appendCustomEntry(GOAL_STATE_ENTRY, { goal: goal() });
-		manager.appendCustomEntry(GOAL_STATE_ENTRY, { goal: goal("complete") });
-		manager.branch(first);
-		const branch = vi.spyOn(manager, "getBranch");
-		const state = readGoalState(manager);
-		expect(state?.status).toBe("active");
-		if (!state) throw new Error("expected a goal");
-		state.objective = "Changed";
-		expect(readGoalState(manager)?.objective).toBe("Ship the release");
-		expect(readGoalState(SessionManager.inMemory())).toBeNull();
-		expect(branch).not.toHaveBeenCalled();
+	afterEach(async () => {
+		while (harnesses.length) {
+			const h = harnesses.pop()!;
+			await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+			h.cleanup();
+		}
 	});
 
-	it("sets one goal, refuses completion while tasks are open, and clears it", async () => {
-		let events!: EventBus;
-		const harness = await setup([
-			(pi) => {
-				events = pi.events;
-				goalPlugin(pi);
-			},
-			tasksPlugin,
-		]);
-		const saved: Array<ReturnType<typeof readGoalState>> = [];
-		events.on(GOAL_CHANGED_EVENT, () => saved.push(readGoalState(harness.sessionManager)));
-		const ctx = toolContext(harness);
-		await tool(harness, "GoalSet").execute("set", { objective: "Ship it", maxRounds: 2 }, undefined, undefined, ctx);
-		expect(readGoalState(harness.sessionManager)).toMatchObject({
-			objective: "Ship it",
-			status: "active",
-			maxRounds: 2,
+	async function setup(options: { sessionManager?: SessionManager; goalOptions?: GoalExtensionOptions } = {}) {
+		const notify = vi.fn();
+		const confirm = vi.fn(async () => {
+			throw new Error("Goal must never open a confirmation dialog");
 		});
-		await expect(
-			tool(harness, "GoalSet").execute("set-again", { objective: "Other" }, undefined, undefined, ctx),
-		).rejects.toThrow("already active");
+		const select = vi.fn(async () => {
+			throw new Error("Goal must never open a selection dialog");
+		});
+		let events!: EventBus;
+		const harness = await createHarness({
+			extensionFactories: [
+				options.goalOptions ? createGoalExtension(options.goalOptions) : goalPlugin,
+				(pi) => {
+					events = pi.events;
+				},
+			],
+			sessionManager: options.sessionManager ?? SessionManager.inMemory(),
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({
+			mode: "tui",
+			uiContext: createTestUiContext({ notify, confirm, select }),
+		});
+		return {
+			harness,
+			events,
+			notify,
+			confirm,
+			select,
+			goal: () => readGoalState(harness.sessionManager),
+			rounds: () =>
+				harness.sessionManager
+					.getBranch()
+					.filter((entry) => entry.type === "custom_message" && entry.customType === GOAL_ROUND_MESSAGE),
+		};
+	}
 
-		await tool(harness, "TaskCreate").execute(
-			"task",
-			{ subject: "Write tests", description: "Cover the goal" },
-			undefined,
-			undefined,
-			ctx,
-		);
-		await expect(
-			tool(harness, "GoalUpdate").execute("complete", { action: "complete" }, undefined, undefined, ctx),
-		).rejects.toThrow("unfinished tasks");
+	it("registers only DSH tools (get_goal, create_goal, update_goal) and never opens approval dialogs", async () => {
+		const { harness, goal, rounds, confirm, select } = await setup();
+		expect(harness.session.getToolDefinition("get_goal")).toBeDefined();
+		expect(harness.session.getToolDefinition("create_goal")).toBeDefined();
+		expect(harness.session.getToolDefinition("update_goal")).toBeDefined();
+		expect(harness.session.getToolDefinition("GoalPlan")).toBeUndefined();
+		expect(harness.session.getToolDefinition("GoalClarify")).toBeUndefined();
+		expect(harness.session.getToolDefinition("GoalPropose")).toBeUndefined();
 
-		await tool(harness, "TaskUpdate").execute(
-			"done",
-			{ taskId: "1", status: "completed" },
-			undefined,
-			undefined,
-			ctx,
-		);
-		await tool(harness, "GoalUpdate").execute("complete", { action: "complete" }, undefined, undefined, ctx);
-		expect(readGoalState(harness.sessionManager)?.status).toBe("complete");
-		await expect(
-			tool(harness, "GoalUpdate").execute("resume", { action: "resume" }, undefined, undefined, ctx),
-		).rejects.toThrow("complete");
-
-		await tool(harness, "GoalUpdate").execute("clear", { action: "clear" }, undefined, undefined, ctx);
-		expect(readGoalState(harness.sessionManager)).toBeNull();
-		expect(saved.map((goal) => goal?.status ?? null)).toEqual(["active", "complete", null]);
-		expect(saved[0]).toMatchObject({ objective: "Ship it", maxRounds: 2 });
-	});
-
-	it("guides the parent to set goals and delegate tasks without giving children orchestration tools", async () => {
-		const harness = await setup([
-			goalPlugin,
-			tasksPlugin,
-			createSubagentsExtension({ agentDir: join(tmpdir(), `pie-test-${randomUUID()}`) }),
-		]);
 		harness.setResponses([
-			({ messages }) => {
-				const tools = getCurrentTools(messages);
-				const prompt = getCurrentSystemPrompt(messages);
-				expect(prompt).toContain("without waiting for a /goal command");
-				expect(prompt).toContain("reconcile its tasks before calling GoalUpdate with action complete");
-				expect(prompt).toContain("record one task per verifiable deliverable");
-				expect(prompt).toContain("reconcile the task list with what actually happened");
-				expect(prompt).toContain("launch ready, independent tasks together");
-				expect(tools.find((tool) => tool.name === "GoalSet")?.description).toContain(
-					"the conversation establishes",
-				);
-				expect(tools.find((tool) => tool.name === "TaskCreate")?.description).toContain("addBlockedBy");
-				expect(tools.find((tool) => tool.name === "TaskExecute")?.description).toContain("Proactively delegate");
-				return fauxAssistantMessage(fauxToolCall("GoalSet", { objective: "Prepare and verify release notes" }), {
-					stopReason: "toolUse",
+			call("create_goal", { objective: "Migrate the store and run tests", max_goal_rounds: 5 }),
+			fauxAssistantMessage("Created goal and started work."),
+			() => {
+				const current = goal()!;
+				return call("update_goal", {
+					goal_id: current.id,
+					revision: current.revision,
+					action: "complete",
 				});
 			},
-			fauxAssistantMessage(
-				fauxToolCall("TaskCreate", {
-					subject: "Review the release notes",
-					description: "Check that each item describes a user-facing change",
-					agentType: "reviewer",
-				}),
-				{ stopReason: "toolUse" },
-			),
-			fauxAssistantMessage(fauxToolCall("TaskExecute", { task_ids: ["1"] }), { stopReason: "toolUse" }),
-			({ messages }) => {
-				expect(getCurrentSystemPrompt(messages)).toContain("You are an isolated reviewer subagent");
-				expect(getCurrentTools(messages).map((tool) => tool.name)).not.toContain("GoalSet");
-				expect(getCurrentTools(messages).map((tool) => tool.name)).not.toContain("TaskExecute");
-				return fauxAssistantMessage("Review complete");
-			},
-			fauxAssistantMessage(fauxToolCall("GoalUpdate", { action: "complete" }), { stopReason: "toolUse" }),
-			fauxAssistantMessage("Release notes verified"),
+			fauxAssistantMessage("Migration complete and verified."),
 		]);
-		await harness.session.prompt("Prepare the release notes from the changelog and verify every entry.");
 
-		expect(readTaskState(harness.sessionManager).tasks[0]).toMatchObject({
-			status: "completed",
-			agentType: "reviewer",
+		await harness.session.prompt("Please migrate the store and run all tests.");
+		expect(goal()).toMatchObject({
+			objective: "Migrate the store and run tests",
+			phase: "complete",
+			roundsStarted: 1,
+			maxGoalRounds: 5,
 		});
-		expect(readGoalState(harness.sessionManager)).toMatchObject({ status: "complete", rounds: 0, maxRounds: 64 });
+		expect(rounds()).toHaveLength(1);
+		expect(confirm).not.toHaveBeenCalled();
+		expect(select).not.toHaveBeenCalled();
 	});
 
-	it("continues with a round prompt that names the objective and the task ledger, then pauses at the cap", async () => {
-		const harness = await setup([goalPlugin, tasksPlugin]);
-		harness.sessionManager.appendCustomEntry(GOAL_STATE_ENTRY, { goal: { ...goal(), maxRounds: 1 } });
-		const ctx = toolContext(harness);
-		await tool(harness, "TaskCreate").execute(
-			"task",
-			{ subject: "Verify output", description: "Check the result" },
-			undefined,
-			undefined,
-			ctx,
-		);
-		let continued = "";
-		const earlyStop = "The next step is to verify the output. Should I continue?";
+	it("injects <goal_complete> wrap-up context after autonomous round completes", async () => {
+		const { harness, goal } = await setup();
+		let wrapupPrompt = "";
 		harness.setResponses([
-			fauxAssistantMessage(earlyStop),
-			(context) => {
-				continued = JSON.stringify(context.messages);
-				return fauxAssistantMessage("second pass");
+			call("create_goal", { objective: "Ship docs", max_goal_rounds: 4 }),
+			fauxAssistantMessage("Started."),
+			() => {
+				const current = goal()!;
+				return call("update_goal", { goal_id: current.id, revision: current.revision, action: "complete" });
+			},
+			({ messages }) => {
+				wrapupPrompt = messages.map(getMessageText).join("\n");
+				return fauxAssistantMessage("All docs shipped.");
 			},
 		]);
-		await harness.session.prompt("do the work");
 
-		expect(continued).toContain("<goal_round>");
-		expect(continued).toContain("Ship the release");
-		expect(continued).toContain("Round: 1/1");
-		expect(continued).toContain("#1 [pending] Verify output");
-		expect(continued).toContain("If the next step is clear and already authorized, take it now");
-		expect(continued).toContain("resolve its open tasks, and call GoalUpdate with action complete");
-		expect(getAssistantTexts(harness)).toEqual([earlyStop, "second pass"]);
-		expect(readGoalState(harness.sessionManager)).toMatchObject({ status: "paused", rounds: 1 });
-
-		await tool(harness, "GoalUpdate").execute("resume", { action: "resume" }, undefined, undefined, ctx);
-		expect(readGoalState(harness.sessionManager)).toMatchObject({ status: "active", rounds: 1, maxRounds: 65 });
+		await harness.session.prompt("Ship the docs.");
+		expect(wrapupPrompt).toContain("<goal_complete>");
+		expect(wrapupPrompt).toContain("Ship docs");
+		expect(goal()?.phase).toBe("complete");
 	});
 
-	it("waits while a delegated subagent or background shell is still running", async () => {
-		let events!: EventBus;
-		const harness = await setup([
-			(pi) => {
-				events = pi.events;
-				goalPlugin(pi);
+	it("enforces blockedAfterConsecutiveRounds in automatic rounds and injects <goal_blocked> wrap-up", async () => {
+		const { harness, goal, rounds } = await setup({ goalOptions: { blockedAfterConsecutiveRounds: 2 } });
+		let wrapupPrompt = "";
+		harness.setResponses([
+			call("create_goal", { objective: "Deploy build", max_goal_rounds: 5 }),
+			fauxAssistantMessage("Working."),
+			// Round 1: blocked rejected because roundsStarted (1) < 2
+			() => {
+				const current = goal()!;
+				return call("update_goal", {
+					goal_id: current.id,
+					revision: current.revision,
+					action: "blocked",
+					blocked_reason: "Missing credentials",
+				});
+			},
+			fauxAssistantMessage("Will retry in next round."),
+			// Round 2: blocked accepted because roundsStarted (2) >= 2
+			() => {
+				const current = goal()!;
+				return call("update_goal", {
+					goal_id: current.id,
+					revision: current.revision,
+					action: "blocked",
+					blocked_reason: "Missing credentials",
+				});
+			},
+			({ messages }) => {
+				wrapupPrompt = messages.map(getMessageText).join("\n");
+				return fauxAssistantMessage("Blocked on missing credentials.");
 			},
 		]);
-		harness.sessionManager.appendCustomEntry(GOAL_STATE_ENTRY, { goal: { ...goal(), maxRounds: 1 } });
-		harness.sessionManager.appendCustomEntry(SUBAGENT_ENTRY, { id: "agent-1", status: "running" });
+
+		await harness.session.prompt("Deploy the build.");
+		expect(rounds()).toHaveLength(2);
+		expect(goal()).toMatchObject({
+			phase: "blocked",
+			roundsStarted: 2,
+			blockedReason: { code: "model-reported", message: "Missing credentials" },
+		});
+		expect(wrapupPrompt).toContain("<goal_blocked>");
+		expect(wrapupPrompt).toContain("Missing credentials");
+	});
+
+	it("blocks the goal with code round-limit when maxGoalRounds is exhausted", async () => {
+		const { harness, goal, rounds } = await setup({ goalOptions: { defaultMaxGoalRounds: 2 } });
+		harness.setResponses([
+			call("create_goal", { objective: "Long investigation" }),
+			fauxAssistantMessage("Initial pass."),
+			fauxAssistantMessage("Round 1 pass."),
+			fauxAssistantMessage("Round 2 pass."),
+			fauxAssistantMessage("Unexpected round 3."),
+		]);
+
+		await harness.session.prompt("Run a long investigation.");
+		expect(rounds()).toHaveLength(2);
+		expect(goal()).toMatchObject({
+			phase: "blocked",
+			roundsStarted: 2,
+			maxGoalRounds: 2,
+			blockedReason: { code: "round-limit" },
+		});
+		expect(harness.faux.state.callCount).toBe(4);
+	});
+
+	it("forbids create_goal, edit, pause, and resume during automatic goal rounds (direct human required)", async () => {
+		const { harness, goal } = await setup();
+		let roundErrors: string[] = [];
+		harness.setResponses([
+			call("create_goal", { objective: "Original objective", max_goal_rounds: 3 }),
+			fauxAssistantMessage("Created."),
+			// In Round 1, attempt edit, pause, create_goal -> all must fail
+			() => {
+				const current = goal()!;
+				return fauxAssistantMessage(
+					[
+						fauxToolCall("update_goal", {
+							goal_id: current.id,
+							revision: current.revision,
+							action: "edit",
+							objective: "Mutated",
+						}),
+						fauxToolCall("update_goal", {
+							goal_id: current.id,
+							revision: current.revision,
+							action: "pause",
+						}),
+						fauxToolCall("create_goal", { objective: "Replacement" }),
+					],
+					{ stopReason: "toolUse" },
+				);
+			},
+			() => {
+				roundErrors = harness.session.messages
+					.filter((m) => m.role === "toolResult" && m.isError)
+					.map((m) => getMessageText(m));
+				const current = goal()!;
+				return call("update_goal", { goal_id: current.id, revision: current.revision, action: "complete" });
+			},
+			fauxAssistantMessage("Done."),
+		]);
+
+		await harness.session.prompt("Start the work.");
+		expect(roundErrors).toHaveLength(3);
+		expect(roundErrors.every((text) => text.includes("direct human turn"))).toBe(true);
+		expect(goal()?.objective).toBe("Original objective");
+		expect(goal()?.phase).toBe("complete");
+	});
+
+	it("allows direct human turn to pause and rejects model update_goal resume on a durably paused goal", async () => {
+		const { harness, goal, rounds } = await setup();
+		harness.setResponses([
+			call("create_goal", { objective: "Long refactor", max_goal_rounds: 5 }),
+			fauxAssistantMessage("Started."),
+			() => {
+				const current = goal()!;
+				return call("update_goal", { goal_id: current.id, revision: current.revision, action: "complete" });
+			},
+			fauxAssistantMessage("Done."),
+		]);
+		// Test direct-human pause instead:
+		harness.setResponses([
+			call("create_goal", { objective: "Long refactor", max_goal_rounds: 5 }),
+			() => {
+				const current = goal()!;
+				return call("update_goal", { goal_id: current.id, revision: current.revision, action: "pause" });
+			},
+			fauxAssistantMessage("Paused as requested."),
+		]);
+		await harness.session.prompt("Start refactor then pause immediately.");
+		expect(goal()?.phase).toBe("paused");
+		expect(rounds()).toHaveLength(0);
+
+		// Model attempts update_goal(resume) on paused goal -> rejected with GOAL_TOOL_RESUME_PAUSED
+		harness.setResponses([
+			() => {
+				const current = goal()!;
+				return call("update_goal", { goal_id: current.id, revision: current.revision, action: "resume" });
+			},
+			fauxAssistantMessage("Please run /goal resume."),
+		]);
+		await harness.session.prompt("Continue the paused goal.");
+		const res = getToolResult(harness, "update_goal");
+		expect(res.isError).toBe(true);
+		expect(getMessageText(res)).toContain("the model cannot resume a paused goal");
+		expect(goal()?.phase).toBe("paused");
+		expect(rounds()).toHaveLength(0);
+	});
+
+	it("starts disarmed on restored/reloaded sessions and lets direct human rearm an active disarmed goal via update_goal resume", async () => {
+		const manager = SessionManager.inMemory();
+		const first = await setup({ sessionManager: manager, goalOptions: { driveOnCommand: false } });
+		first.harness.setResponses([
+			call("create_goal", { objective: "Multi-session task", max_goal_rounds: 4 }),
+			fauxAssistantMessage("Initial work."),
+			() => {
+				// Simulate aborting/ending before completion by stopping via error on round 1
+				return fauxAssistantMessage("", { stopReason: "error", errorMessage: "Network blip" });
+			},
+		]);
+		await first.harness.session.prompt("Begin task");
+		expect(first.goal()).toMatchObject({ phase: "active", roundsStarted: 1 });
+
+		// Fresh session instance over same branch: must start disarmed, so asking a question triggers 0 rounds
+		const second = await setup({ sessionManager: manager });
+		second.harness.setResponses([fauxAssistantMessage("Status is active and disarmed.")]);
+		await second.harness.session.prompt("What is the status?");
+		expect(second.rounds()).toHaveLength(1); // still only the old round 1
+		expect(second.harness.faux.state.callCount).toBe(1);
+
+		// Human asks to continue -> model calls update_goal(resume) to rearm active disarmed goal
+		second.harness.setResponses([
+			() => {
+				const current = second.goal()!;
+				return call("update_goal", { goal_id: current.id, revision: current.revision, action: "resume" });
+			},
+			fauxAssistantMessage("Resumed."),
+			() => {
+				const current = second.goal()!;
+				return call("update_goal", { goal_id: current.id, revision: current.revision, action: "complete" });
+			},
+			fauxAssistantMessage("All done."),
+		]);
+		await second.harness.session.prompt("Please continue the task.");
+		expect(second.goal()).toMatchObject({ phase: "complete", roundsStarted: 2 });
+		expect(second.rounds()).toHaveLength(2);
+	});
+
+	it("disarms on error and max-tokens without mutating durable active phase", async () => {
+		const { harness, goal, rounds } = await setup();
+		// Case 1: max-tokens (stopReason: "length") disarms
+		harness.setResponses([
+			call("create_goal", { objective: "Write big report", max_goal_rounds: 5 }),
+			fauxAssistantMessage("Truncated output...", { stopReason: "length" }),
+			fauxAssistantMessage("Unexpected round."),
+		]);
+		await harness.session.prompt("Write the big report.");
+		expect(goal()?.phase).toBe("active");
+		expect(rounds()).toHaveLength(0);
+		expect(harness.faux.state.callCount).toBe(2);
+
+		// Follow-up question does NOT resume continuation while disarmed
+		harness.setResponses([fauxAssistantMessage("It truncated.")]);
+		await harness.session.prompt("Did it finish?");
+		expect(rounds()).toHaveLength(0);
+		expect(harness.faux.state.callCount).toBe(3);
+
+		// Case 2: re-arm and hit provider error -> disarms again
+		harness.setResponses([
+			() => {
+				const current = goal()!;
+				return call("update_goal", { goal_id: current.id, revision: current.revision, action: "resume" });
+			},
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "Service down" }),
+			fauxAssistantMessage("Unexpected round."),
+		]);
+		await harness.session.prompt("Continue the report.");
+		expect(goal()?.phase).toBe("active");
+		expect(rounds()).toHaveLength(0);
+	});
+
+	it("durably pauses when an automatic goal round is aborted, but only disarms when a normal turn is aborted", async () => {
+		// Part A: abort during a normal human turn -> disarms only (phase remains active)
+		const first = await setup();
+		first.harness.setResponses([
+			call("create_goal", { objective: "Abort test A", max_goal_rounds: 5 }),
+			async () => {
+				void first.harness.session.abort();
+				return fauxAssistantMessage("Aborted mid-turn", { stopReason: "aborted" });
+			},
+		]);
+		await first.harness.session.prompt("Start abort test A");
+		expect(first.goal()?.phase).toBe("active");
+		expect(first.rounds()).toHaveLength(0);
+		// Confirm disarmed: next question triggers 0 rounds
+		first.harness.setResponses([fauxAssistantMessage("Still active, disarmed.")]);
+		await first.harness.session.prompt("Just checking.");
+		expect(first.rounds()).toHaveLength(0);
+
+		// Part B: abort during an automatic goal round -> durably paused!
+		const second = await setup();
+		second.harness.setResponses([
+			call("create_goal", { objective: "Abort test B", max_goal_rounds: 5 }),
+			fauxAssistantMessage("Finished initial turn."),
+			async () => {
+				void second.harness.session.abort();
+				return fauxAssistantMessage("Interrupted in round 1", { stopReason: "aborted" });
+			},
+		]);
+		await second.harness.session.prompt("Start abort test B");
+		expect(second.rounds()).toHaveLength(1);
+		expect(second.goal()?.phase).toBe("paused");
+	});
+
+	it("handles /goal command grammar, idle auto-drive, host /goal pause abort, and extension source rejection", async () => {
+		const { harness, events, goal, rounds, notify } = await setup();
+		const changedEvents: unknown[] = [];
+		events.on(GOAL_CHANGED_EVENT, (ev) => changedEvents.push(ev));
+
+		// Empty /goal shows usage
+		await harness.session.prompt("/goal");
+		expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("No goal is currently set"), "info");
+
+		// /goal <objective> creates and immediately drives Round 1 when idle
+		harness.setResponses([
+			() => {
+				const current = goal()!;
+				return call("update_goal", { goal_id: current.id, revision: current.revision, action: "complete" });
+			},
+			fauxAssistantMessage("Finished via /goal."),
+		]);
+		const settledBefore = harness.eventsOfType("agent_settled").length;
+		await harness.session.prompt("/goal Build and verify the widget");
+		await vi.waitFor(() => expect(harness.eventsOfType("agent_settled").length).toBe(settledBefore + 1));
+		expect(goal()).toMatchObject({
+			objective: "Build and verify the widget",
+			phase: "complete",
+			roundsStarted: 1,
+		});
+		expect(rounds()).toHaveLength(1);
+		expect(changedEvents.length).toBeGreaterThanOrEqual(2);
+
+		// /goal pause during an active run pauses AND aborts the live run
+		harness.setResponses([
+			async () => {
+				await harness.session.prompt("/goal pause");
+				return fauxAssistantMessage("Should be aborted");
+			},
+			fauxAssistantMessage("Unexpected continuation"),
+		]);
+		const settled2 = harness.eventsOfType("agent_settled").length;
+		await harness.session.prompt("/goal Second long task");
+		await vi.waitFor(() => expect(harness.eventsOfType("agent_settled").length).toBe(settled2 + 1));
+		expect(goal()?.phase).toBe("paused");
+		expect(rounds()).toHaveLength(2);
+
+		// Cannot replace a paused goal with /goal <objective>; must use edit or clear
+		await harness.session.prompt("/goal Third task");
+		expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("A goal is already paused"), "warning");
+		expect(goal()?.objective).toBe("Second long task");
+
+		// Extension-originated /goal command is rejected
+		const errors: string[] = [];
+		harness.session.extensionRunner.onError((err) => errors.push(err.error));
+		await harness.session.prompt("/goal clear", { source: "extension" });
+		expect(errors.some((msg) => msg.includes("direct human"))).toBe(true);
+		expect(goal()).not.toBeNull();
+	});
+
+	it("waits while subagents or background shell jobs are running instead of launching a redundant goal round", async () => {
+		const { harness, events: bus, goal, rounds } = await setup({ goalOptions: { driveOnCommand: false } });
+
+		// Subagent running on branch -> 0 rounds
+		harness.sessionManager.appendCustomEntry(SUBAGENT_ENTRY, { id: "sub-1", status: "running" });
+		harness.setResponses([
+			call("create_goal", { objective: "Wait for child", max_goal_rounds: 5 }),
+			fauxAssistantMessage("Waiting on subagent."),
+		]);
+		await harness.session.prompt("Kick off work.");
+		expect(goal()?.phase).toBe("active");
+		expect(rounds()).toHaveLength(0);
+
+		// Subagent finishes, background shell busy -> still 0 rounds
+		harness.sessionManager.appendCustomEntry(SUBAGENT_ENTRY, { id: "sub-1", status: "completed" });
+		bus.emit(BACKGROUND_ACTIVITY_EVENT, { running: 1 });
+		harness.setResponses([fauxAssistantMessage("Waiting on background shell.")]);
+		await harness.session.prompt("Check again.");
+		expect(rounds()).toHaveLength(0);
+
+		// Background shell finishes -> next turn schedules Round 1 and completes
+		bus.emit(BACKGROUND_ACTIVITY_EVENT, { running: 0 });
+		harness.setResponses([
+			fauxAssistantMessage("Background finished."),
+			() => {
+				const current = goal()!;
+				return call("update_goal", { goal_id: current.id, revision: current.revision, action: "complete" });
+			},
+			fauxAssistantMessage("Verified and complete."),
+		]);
+		await harness.session.prompt("Proceed.");
+		expect(rounds()).toHaveLength(1);
+		expect(goal()?.phase).toBe("complete");
+	});
+
+	it("rejects stale compare-and-set revisions on update_goal", async () => {
+		const { harness, goal } = await setup();
+		harness.setResponses([
+			call("create_goal", { objective: "First", max_goal_rounds: 5 }),
+			() => {
+				const current = goal()!;
+				return call("update_goal", {
+					goal_id: current.id,
+					revision: current.revision + 99,
+					action: "edit",
+					objective: "Stale edit",
+				});
+			},
+			() => {
+				const current = goal()!;
+				return call("update_goal", {
+					goal_id: current.id,
+					revision: current.revision,
+					action: "complete",
+				});
+			},
+			fauxAssistantMessage("Done."),
+		]);
+		await harness.session.prompt("Test stale CAS.");
+		const errors = harness.session.messages
+			.filter((m) => m.role === "toolResult" && m.isError)
+			.map((m) => getMessageText(m));
+		expect(errors).toHaveLength(1);
+		expect(errors[0]).toContain("stale goal ref");
+		expect(goal()?.phase).toBe("complete");
+	});
+
+	it("rejects state-changing goal tools invoked outside an open turn", async () => {
+		const { harness } = await setup();
+		const createTool = harness.session.getToolDefinition("create_goal")!;
 		await expect(
-			tool(harness, "GoalUpdate").execute(
-				"complete",
-				{ action: "complete" },
+			createTool.execute(
+				"direct-1",
+				{ objective: "Unauthorized" },
 				undefined,
 				undefined,
-				toolContext(harness),
+				harness.session.extensionRunner.createToolContext("direct-1", undefined),
 			),
-		).rejects.toThrow("Delegated work is still running");
-		harness.setResponses([fauxAssistantMessage("waiting for the subagent")]);
-		await harness.session.prompt("start");
-		expect(readGoalState(harness.sessionManager)?.rounds).toBe(0);
-
-		harness.sessionManager.appendCustomEntry(SUBAGENT_ENTRY, { id: "agent-1", status: "completed" });
-		events.emit(BACKGROUND_ACTIVITY_EVENT, { running: 1 });
-		harness.setResponses([fauxAssistantMessage("waiting for the shell")]);
-		await harness.session.prompt("still waiting");
-		expect(readGoalState(harness.sessionManager)?.rounds).toBe(0);
-
-		events.emit(BACKGROUND_ACTIVITY_EVENT, { running: 0 });
-		harness.setResponses([fauxAssistantMessage("shell done"), fauxAssistantMessage("next round")]);
-		await harness.session.prompt("continue");
-		expect(readGoalState(harness.sessionManager)).toMatchObject({ status: "paused", rounds: 1 });
+		).rejects.toThrow("goal tools require an open model turn");
 	});
 
-	it("drives the same lifecycle from the /goal command", async () => {
-		const harness = await setup([goalPlugin, tasksPlugin]);
-		const runner = harness.session.extensionRunner;
-		const run = (args: string) => runner.getCommand("goal")!.handler(args, runner.createCommandContext());
-		await run("Ship the release");
-		expect(readGoalState(harness.sessionManager)).toMatchObject({ status: "active", rounds: 0, maxRounds: 64 });
-		await run("pause");
-		expect(readGoalState(harness.sessionManager)?.status).toBe("paused");
-		await run("resume");
-		expect(readGoalState(harness.sessionManager)?.status).toBe("active");
+	it("allows increasing max_goal_rounds on a round-limit blocked goal and then resuming", async () => {
+		const { harness, goal, rounds } = await setup({ goalOptions: { defaultMaxGoalRounds: 1 } });
+		harness.setResponses([
+			call("create_goal", { objective: "Two-stage migration" }),
+			fauxAssistantMessage("Initial work."),
+			fauxAssistantMessage("Round 1 incomplete."),
+		]);
+		await harness.session.prompt("Start migration.");
+		expect(goal()).toMatchObject({ phase: "blocked", roundsStarted: 1, maxGoalRounds: 1 });
 
-		harness.sessionManager.appendCustomEntry(GOAL_STATE_ENTRY, {
-			goal: { ...goal("paused"), rounds: 980, maxRounds: 980 },
-		});
-		await run("resume");
-		expect(readGoalState(harness.sessionManager)).toMatchObject({ status: "active", rounds: 980, maxRounds: 1000 });
-		harness.sessionManager.appendCustomEntry(GOAL_STATE_ENTRY, {
-			goal: { ...goal("paused"), rounds: 1000, maxRounds: 1000 },
-		});
-		await expect(run("resume")).rejects.toThrow("1000-round limit");
-		expect(readGoalState(harness.sessionManager)).toMatchObject({ status: "paused", rounds: 1000, maxRounds: 1000 });
+		// Increase cap via edit and rearm via resume in a direct human turn
+		harness.setResponses([
+			() => {
+				const current = goal()!;
+				return call("update_goal", {
+					goal_id: current.id,
+					revision: current.revision,
+					action: "edit",
+					max_goal_rounds: 3,
+				});
+			},
+			() => {
+				const current = goal()!;
+				return call("update_goal", {
+					goal_id: current.id,
+					revision: current.revision,
+					action: "resume",
+				});
+			},
+			fauxAssistantMessage("Budget expanded."),
+			() => {
+				const current = goal()!;
+				return call("update_goal", {
+					goal_id: current.id,
+					revision: current.revision,
+					action: "complete",
+				});
+			},
+			fauxAssistantMessage("Migration complete."),
+		]);
+		await harness.session.prompt("Give it 3 rounds and continue.");
+		expect(rounds()).toHaveLength(2);
+		expect(goal()).toMatchObject({ phase: "complete", roundsStarted: 2, maxGoalRounds: 3 });
+	});
 
-		await run("clear");
-		expect(readGoalState(harness.sessionManager)).toBeNull();
+	it("does not re-pause a goal when host /goal pause is immediately followed by /goal resume during an aborted round", async () => {
+		const { harness, goal } = await setup({ goalOptions: { driveOnCommand: false } });
+		harness.setResponses([
+			call("create_goal", { objective: "Fence test", max_goal_rounds: 5 }),
+			fauxAssistantMessage("Initial."),
+			async () => {
+				await harness.session.prompt("/goal pause");
+				await harness.session.prompt("/goal resume");
+				return fauxAssistantMessage("Aborted round", { stopReason: "aborted" });
+			},
+		]);
+		await harness.session.prompt("Start fence test.");
+		// Revision bumped on pause (rev 2) and resume (rev 3), so aborted round (rev 1) must not re-pause it.
+		expect(goal()?.phase).toBe("active");
 	});
 });
