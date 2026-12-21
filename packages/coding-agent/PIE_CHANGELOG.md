@@ -11,7 +11,9 @@
 
 - Native subagents can send a progress report or question to the main session with `send_parent_message` before finishing.
 - `/swarm <objective>` coordinates named native agents with channel-aware handoffs, saved sessions, read-only verification, model changes, forks, dependent tasks and optional Git worktrees or independent clones. Waiting releases execution slots without model polling.
-- Swarm adds wake and token budgets, broadcast cooldowns, deterministic stall checks, explicit recovery and group stop. The TUI shows Overview, Board, Members and Graph with post links and timeline replay.
+- Swarm adds wake limits, broadcast cooldowns, deterministic stall checks, explicit recovery and group stop. The TUI shows Overview, Board, Members and Graph with post links and timeline replay.
+- Swarm ships six guides, a unified `swarm` tool, numbered groups, cross-channel handoffs, direct helpers, outcome plans and an optional narrator. Teams start directly.
+- `swarm_finish` checks verifier reports against current Git workspace contents. `/swarm status` and `/swarm triage [member]` show progress and offer targeted intervention after missed handoffs or repeated tool failures.
 - Built-in `agy` subagent type and `backend: agy-acp` profiles, connecting `agy acp` with streamed text/thinking, permission dialogs, saved sessions, task tracking, cancellation, and timeouts.
 - Session-owned cron notifications with descriptions, `schedule_create`/`schedule_delete` tools, durable schedules, and injected follow-up messages that trigger a turn when idle. Cron work appears as `Cron` rows in the shared Background panel.
 - Searchable **Compaction model** picker in `/settings`, with a **Follow current model** choice and persistent configuration.
@@ -46,6 +48,8 @@
 
 ### Fixed
 
+- Swarm ignores old token limits and keeps member usage in the child transcript. Cached input and other token counts can no longer stop a group or prevent new runs.
+- Swarm accepts coordinator context for new members and explicit `inherit` for ordinary tasks. New independent workspaces include local OpenSpec documents and allow reading trusted skills through the parent.
 - Esc cancellation now forms a shared submission barrier: Enter and Alt+Enter wait for the active abort to settle instead of leaving new messages stranded in steering/follow-up queues, including with custom editors, retry cancellation, and repeated Esc presses.
 - Duplicate idle reports and presentation-only messages preserve the continue watchdog countdown. Redundant idle reports from other sessions also preserve a private decision already in progress.
 - Continue watchdog now tracks activity only in the current process and no longer reads or writes `PI_EXTENSION_UTILS_PROCESS_DOMAIN`. This removes the startup failure `Continue watchdog process domain failed (CONNECTION_UNAVAILABLE)` after a stale declaration survived in a shell or tmux server.

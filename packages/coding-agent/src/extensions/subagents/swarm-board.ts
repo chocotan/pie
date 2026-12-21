@@ -22,10 +22,22 @@ const postSchema = Type.Object({
 	channel: Type.Optional(Type.String()),
 	action: Type.Optional(actionSchema),
 	target: Type.Optional(Type.String()),
+	topic: Type.Optional(Type.String()),
+	verification: Type.Optional(
+		Type.Object({
+			target: Type.String(),
+			workspace: Type.String(),
+			revision: Type.Optional(Type.String()),
+			evidence: Type.Integer({ minimum: 1 }),
+			check: Type.String(),
+			passed: Type.Boolean(),
+		}),
+	),
 });
 const memberSchema = Type.Object({
 	name: Type.String(),
 	role: Type.Union([Type.Literal("coordinator"), Type.Literal("worker")]),
+	added_by: Type.Optional(Type.String()),
 	agent_id: Type.Optional(Type.String()),
 	session_file: Type.Optional(Type.String()),
 	joined_seq: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -46,8 +58,8 @@ const validatePost = Compile(postSchema);
 
 export type SwarmPost = Static<typeof postSchema>;
 export type SwarmMember = Static<typeof memberSchema>;
-type Channel = { members: ReadonlySet<string>; archived: boolean };
-type Route = { audience?: ReadonlySet<string>; targets: Set<string>; change?: Channel };
+type Channel = { creator: string; topic?: string; members: ReadonlyMap<string, number>; archived: boolean };
+type Route = { audience?: Channel["members"]; targets: Set<string>; change?: Channel };
 export type SwarmWait =
 	| { kind: "waiting"; head: number; since: number }
 	| { kind: "blocked"; head: number; since: number; post: SwarmPost }
@@ -73,6 +85,20 @@ function doorbells(text: string): string[] {
 /** Member names only; a channel mention isn't an unknown member. */
 export function parseMentions(text: string): string[] {
 	return doorbells(text).filter((name) => !name.startsWith("#"));
+}
+
+// Both joining and leaving record the head just before the change.
+function activeAt(member: SwarmMember | undefined, seq: number): boolean {
+	return !!member && (member.joined_seq ?? 0) < seq && (!member.killed || (member.stopped_seq ?? 0) >= seq);
+}
+
+function inAudience(member: SwarmMember, audience?: Channel["members"]): boolean {
+	return (
+		!audience ||
+		audience.has(member.name) ||
+		member.role === "coordinator" ||
+		/^(?:monitor|narrator)(?:-\d+)?$/.test(member.name)
+	);
 }
 
 /** Instances are snapshots. A stale writer must reopen before mutating the session. */
@@ -124,15 +150,37 @@ export class SwarmBoard {
 		return Object.freeze(this.posts.slice());
 	}
 
-	channels(): { name: string; members: string[]; archived: boolean }[] {
+	channels(): { name: string; creator?: string; topic?: string; members: string[]; archived: boolean }[] {
 		return [
 			{ name: "main", members: Object.keys(this.members).sort(), archived: false },
 			...Array.from(this.namedChannels, ([name, channel]) => ({
 				name,
-				members: [...channel.members].sort(),
-				archived: channel.archived,
+				...channel,
+				members: [...channel.members.keys()].sort(),
 			})),
 		];
+	}
+
+	memberChannels(name: string): string[] {
+		return [...this.namedChannels]
+			.filter(([, channel]) => !channel.archived && channel.members.has(name))
+			.sort(([, a], [, b]) => a.members.get(name)! - b.members.get(name)!)
+			.map(([channel]) => channel);
+	}
+
+	group(name: string): string[] {
+		return this.groupAt(name, this.head + 1);
+	}
+
+	private groupAt(name: string, seq: number): string[] {
+		if (activeAt(this.members[name], seq)) return [name];
+		const prefix = `${name}-`;
+		return Object.keys(this.members).filter(
+			(candidate) =>
+				candidate.startsWith(prefix) &&
+				/^\d+$/.test(candidate.slice(prefix.length)) &&
+				activeAt(this.members[candidate], seq),
+		);
 	}
 
 	recent(limit: number): SwarmPost[] {
@@ -150,13 +198,19 @@ export class SwarmBoard {
 			.sort((a, b) => a.name.localeCompare(b.name));
 	}
 
-	async ensureMember(name: string, role: SwarmMember["role"]): Promise<{ member: SwarmMember; created: boolean }> {
+	async ensureMember(
+		name: string,
+		role: SwarmMember["role"],
+		addedBy?: string,
+	): Promise<{ member: SwarmMember; created: boolean }> {
 		return this.serial(async () => {
 			const existing = this.members[name];
 			if (existing) return { member: { ...existing }, created: false };
+			if (addedBy !== undefined) this.requireMember(addedBy);
 			const member: SwarmMember = {
 				name,
 				role,
+				...(addedBy !== undefined && { added_by: addedBy }),
 				joined_seq: this.head,
 				last_read_seq: 0,
 				last_nudged_seq: 0,
@@ -187,6 +241,7 @@ export class SwarmBoard {
 		action: Static<typeof actionSchema>,
 		channel: string,
 		target?: string,
+		topic?: string,
 	): Promise<SwarmPost> {
 		return this.serial(async () => {
 			const post: SwarmPost = {
@@ -198,6 +253,7 @@ export class SwarmBoard {
 				channel,
 				action,
 				...(target !== undefined && { target }),
+				...(topic !== undefined && { topic }),
 			};
 			await this.commit(post);
 			return { ...post };
@@ -209,8 +265,9 @@ export class SwarmBoard {
 		text: string,
 		requestId: string = randomUUID(),
 		briefFor?: string,
-		channel = "main",
+		channel?: string,
 		reserveBroadcast?: () => void,
+		delivery?: { verification?: SwarmPost["verification"]; expectedHead?: number },
 	): Promise<{ post: SwarmPost; duplicate: boolean }> {
 		return this.serial(async () => {
 			if (!text.trim()) throw new Error("Board post must not be blank");
@@ -219,17 +276,28 @@ export class SwarmBoard {
 			if (author?.killed) throw new Error(`Swarm member is killed: ${agent}`);
 			const duplicate = this.posts.find((post) => post.agent === agent && post.request_id === requestId);
 			if (duplicate) return { post: { ...duplicate }, duplicate: true };
+			if (delivery?.expectedHead !== undefined && delivery.expectedHead !== this.head)
+				throw new Error("Board changed during the delivery check. Read new evidence before finishing.");
 			const recipient = briefFor !== undefined ? this.requireMember(briefFor) : undefined;
-			if (recipient && (author?.role !== "coordinator" || recipient.role !== "worker" || channel !== "main"))
-				throw new Error("Only the coordinator may brief a worker on main");
+			let destination = channel;
+			if (recipient) {
+				if (recipient.role !== "worker" || (author?.role !== "coordinator" && recipient.added_by !== agent))
+					throw new Error("Only the coordinator or the worker's creator may brief a worker");
+				destination = this.memberChannels(recipient.name)[0] ?? "main";
+				if (channel !== undefined && channel !== destination)
+					throw new Error(`Brief for ${recipient.name} must be posted to #${destination}`);
+			} else if (channel === undefined && author?.role === "worker") {
+				destination = this.memberChannels(agent)[0];
+			}
 			const post: SwarmPost = {
 				seq: this.head + 1,
 				agent,
 				text,
-				channel,
+				channel: destination ?? "main",
 				time: new Date().toISOString(),
 				request_id: requestId,
 				...(recipient ? { kind: "brief" as const } : {}),
+				...(delivery?.verification && { verification: delivery.verification }),
 			};
 			await this.commit(post, reserveBroadcast);
 			if (recipient) {
@@ -251,19 +319,19 @@ export class SwarmBoard {
 	): Promise<{ posts: SwarmPost[]; head: number; lastReadSeq: number }> {
 		return this.serial(async () => {
 			const member = this.requireMember(agent);
-			const start = since ?? member.last_read_seq;
+			const start = since ?? (channel === undefined ? member.last_read_seq : 0);
 			if (!Number.isInteger(start) || start < 0 || start > this.head)
 				throw new Error(`Invalid board cursor: ${start}`);
 			if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error("Board read limit must be 1-200");
-			if (channel !== undefined && channel !== "main" && !this.namedChannels.has(channel))
+			if (channel !== undefined && channel !== "*" && channel !== "main" && !this.namedChannels.has(channel))
 				throw new Error(`Unknown Swarm channel: ${channel}`);
 			const posts: SwarmPost[] = [];
 			let bytes = 0;
 			let end = start;
 			for (const post of this.posts) {
 				if (post.seq <= start) continue;
-				if (channel !== undefined && (post.channel ?? "main") !== channel) continue;
-				if (this.visible(post, member)) {
+				if (channel !== undefined && channel !== "*" && (post.channel ?? "main") !== channel) continue;
+				if (channel !== undefined || this.visible(post, member)) {
 					if (posts.length === limit) break;
 					bytes += Buffer.byteLength(JSON.stringify(post)) + 1;
 					if (posts.length && bytes > 48 * 1024) break;
@@ -362,17 +430,17 @@ export class SwarmBoard {
 	shouldWake(post: SwarmPost, member: SwarmMember): boolean {
 		const current = this.members[member.name];
 		if (!current || current.killed || member.killed || post.kind || post.agent === member.name) return false;
-		if (post.seq <= Math.max(current.last_read_seq, member.last_read_seq) || !this.visible(post, current))
-			return false;
+		const since = Math.max(current.joined_seq ?? 0, current.last_read_seq, member.last_read_seq);
+		if (post.seq <= since || !this.visible(post, current)) return false;
 		return (
-			(member.wait_since !== undefined && !member.mentions_only) ||
+			(post.agent !== "monitor" && member.wait_since !== undefined && !member.mentions_only) ||
 			this.routes.get(post.seq)!.targets.has(member.name)
 		);
 	}
 
 	private visible(post: SwarmPost, member: SwarmMember): boolean {
 		const route = this.routes.get(post.seq);
-		return !!route && (member.role === "coordinator" || !route.audience || route.audience.has(member.name));
+		return !!route && (inAudience(member, route.audience) || route.targets.has(member.name));
 	}
 
 	private requireMember(name: string, seq = this.head + 1): SwarmMember {
@@ -389,31 +457,29 @@ export class SwarmBoard {
 		return channel;
 	}
 
-	private changeChannel({ agent, seq, action, channel, target }: SwarmPost): Channel {
+	private changeChannel({ agent, seq, action, channel, target, topic }: SwarmPost): Channel {
 		if (!channel || channel === "main" || !/^[a-z][a-z0-9-]{0,39}$/.test(channel))
 			throw new Error(`Invalid or reserved Swarm channel: ${channel}`);
 		const actor = this.requireMember(agent, seq);
-		if (actor.role !== "coordinator") throw new Error("Only the coordinator may manage Swarm channels");
+		if (topic !== undefined && action !== "create") throw new Error("Specify a topic only when creating a channel");
 		if (action === "create" || action === "archive") {
+			if (actor.role !== "coordinator") throw new Error(`Only the coordinator may ${action} Swarm channels`);
 			if (target !== undefined) throw new Error(`Cannot specify a target for ${action}`);
 			if (action === "archive") return { ...this.activeChannel(channel), archived: true };
 			if (this.namedChannels.has(channel)) throw new Error(`Swarm channel already exists: ${channel}`);
-			return { members: new Set([agent]), archived: false };
+			return { creator: agent, topic, members: new Map([[agent, seq]]), archived: false };
 		}
 		if (action !== "subscribe" && action !== "unsubscribe") throw new Error("Invalid Swarm channel action");
 		const name = target ?? agent;
-		this.requireMember(name, seq);
-		// Copy only on subscription changes: older posts keep the previous membership set.
-		const members = new Set(this.activeChannel(channel).members);
-		if (action === "subscribe") members.add(name);
+		const member = this.requireMember(name, seq);
+		if (actor.role !== "coordinator" && name !== agent && (member.role !== "worker" || member.added_by !== agent))
+			throw new Error("Only the coordinator can change subscriptions beyond self and direct helpers");
+		const current = this.activeChannel(channel);
+		// Older posts keep their audience. Repeated subscriptions keep their original order.
+		const members = new Map(current.members);
+		if (action === "subscribe") members.set(name, members.get(name) ?? seq);
 		else members.delete(name);
-		return { members, archived: false };
-	}
-
-	private subscribed(agent: string, channel: string): ReadonlySet<string> {
-		const { members } = this.activeChannel(channel);
-		if (!members.has(agent)) throw new Error(`${agent} is not subscribed to #${channel}`);
-		return members;
+		return { ...current, members };
 	}
 
 	/** Compute before writing, or while replaying the same prefix of the log. */
@@ -424,23 +490,28 @@ export class SwarmBoard {
 			const change = this.changeChannel(post);
 			return { audience: change.members, targets, change };
 		}
-		const audience = channel === undefined || channel === "main" ? undefined : this.subscribed(agent, channel);
+		const audience = channel === undefined || channel === "main" ? undefined : this.activeChannel(channel).members;
+		// Briefs use the recipient's first channel, which the creator need not have joined.
 		if (post.kind === "brief") return { audience, targets };
-		const add = (name: string) => {
-			const member = this.members[name];
-			if (!member || name === agent || (member.joined_seq ?? 0) >= seq || (member.stopped_seq ?? Infinity) < seq)
-				return;
-			if (!audience || member.role === "coordinator" || audience.has(name)) targets.add(name);
-		};
+		if (audience && !audience.has(agent)) throw new Error(`${agent} is not subscribed to #${channel}`);
 		for (const mention of doorbells(post.text)) {
-			if (mention === "all") Object.keys(this.members).forEach(add);
-			else if (mention.startsWith("#")) {
+			if (mention !== "all" && !mention.startsWith("#")) {
+				for (const name of this.groupAt(mention, seq)) targets.add(name);
+				continue;
+			}
+			let called: Channel | undefined;
+			if (mention !== "all") {
 				// Channel-less legacy posts predate channel mentions.
 				if (channel === undefined) continue;
 				if (mention === "#main") throw new Error("Use @all instead of @#main");
-				this.subscribed(agent, mention.slice(1)).forEach(add);
-			} else add(mention);
+				called = this.namedChannels.get(mention.slice(1));
+				if (!called || called.archived) continue;
+			}
+			for (const member of Object.values(this.members)) {
+				if (activeAt(member, seq) && inAudience(member, called?.members)) targets.add(member.name);
+			}
 		}
+		targets.delete(agent);
 		return { audience, targets };
 	}
 

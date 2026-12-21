@@ -86,7 +86,12 @@ export default function ponytailExtension(pi: ExtensionAPI): void {
 		ctx.ui.notify(`Ponytail mode set to ${mode}.`, "info");
 	}
 
-	pi.on("resources_discover", () => ({ skillPaths: [join(getPackageDir(), "skills")] }));
+	const aliases = ["review", "audit", "gain", "debt", "help"];
+	pi.on("resources_discover", () => ({
+		skillPaths: ["ponytail", ...aliases.map((alias) => `ponytail-${alias}`)].map((name) =>
+			join(getPackageDir(), "skills", name),
+		),
+	}));
 
 	pi.registerCommand("ponytail", {
 		description: `Set mode: ${RUNTIME_MODES.join("|")}. Commands: status, default <mode>`,
@@ -122,7 +127,7 @@ export default function ponytailExtension(pi: ExtensionAPI): void {
 		},
 	});
 
-	for (const alias of ["review", "audit", "gain", "debt", "help"]) {
+	for (const alias of aliases) {
 		const skillName = `/skill:ponytail-${alias}`;
 		pi.registerCommand(`ponytail-${alias}`, {
 			description: `Run ${skillName}`,

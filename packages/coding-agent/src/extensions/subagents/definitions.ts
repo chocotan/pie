@@ -27,15 +27,13 @@ const builtins: AgentDefinition[] = [
 	{
 		name: "worker",
 		description: "Implement a bounded coding task and verify it.",
-		prompt:
-			"Complete the delegated implementation. Preserve existing changes and verify the result. Do not delegate further.",
+		prompt: "Complete the delegated implementation. Preserve existing changes and verify the result.",
 		source: "builtin",
 	},
 	{
 		name: "researcher",
 		description: "Investigate code and report evidence without changing files.",
-		prompt:
-			"Investigate the task without modifying files. Return concrete evidence and unknowns. Do not delegate further.",
+		prompt: "Investigate the task without modifying files. Return concrete evidence and unknowns.",
 		tools: ["read", "bash", "grep", "find", "ls"],
 		source: "builtin",
 	},
@@ -49,8 +47,7 @@ const builtins: AgentDefinition[] = [
 	{
 		name: "reviewer",
 		description: "Independently review code and report actionable findings.",
-		prompt:
-			"Review the task without modifying files. Report verified findings by severity with file references. Do not delegate further.",
+		prompt: "Review the task without modifying files. Report verified findings by severity with file references.",
 		tools: ["read", "bash", "grep", "find", "ls"],
 		source: "builtin",
 	},

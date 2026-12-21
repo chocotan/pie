@@ -7,22 +7,55 @@ export interface MonitorSnapshot {
 		activeTool?: string;
 		startedAt?: number;
 		lastProgressAt?: number;
+		channels?: string[];
 	})[];
 	targets: (post: SwarmPost) => readonly string[];
 }
 
 type Member = MonitorSnapshot["members"][number];
-const TICK_MS = 3 * 60 * 1000;
+type Stall = { kind: "mention" | "unread" | "chain" | "idle"; seq: number; message: string; ping?: string };
+type Handoff = { post: SwarmPost; target: string };
 
-/** Only the parent receives reminders. They never advance the board or wake a worker. */
+/** Report the third consecutive failure of the same tool once per streak in a run. */
+export class SwarmFailures {
+	private tool?: string;
+	private count = 0;
+	private reason?: string;
+
+	get issue(): string | undefined {
+		return this.reason;
+	}
+
+	record(tool: string, isError: boolean): string | undefined {
+		if (!isError || tool !== this.tool) {
+			this.tool = tool;
+			this.count = isError ? 1 : 0;
+			this.reason = undefined;
+			return;
+		}
+		this.count++;
+		if (this.count !== 3) return;
+		this.reason = `${tool} failed ${this.count} times in a row.`;
+		return this.reason;
+	}
+}
+
+const TICK_MS = 3 * 60 * 1000;
+const PROGRAM_MEMBER = /^(?:monitor|narrator)(?:-\d+)?$/;
+
+/** Inspect locally on a single daemon timer. The parent publishes the one addressed post. */
 export class SwarmMonitor {
 	private readonly snapshot: () => MonitorSnapshot;
 	private readonly notify: (message: string) => void;
 	private timer?: ReturnType<typeof setInterval>;
-	private quiet = 0;
+	private cursor = 0;
+	private latest?: SwarmPost;
+	private firstSeq = 1;
 	private done = false;
-	private firstSeq = 0;
-	private readonly reports = new Map<string, { evidence: number; count: number }>();
+	private quiet = 0;
+	private since = "";
+	private readonly states = new Map<string, string>();
+	private readonly reports = new Map<string, { seq: number; count: number }>();
 
 	constructor(snapshot: () => MonitorSnapshot, notify: (message: string) => void) {
 		this.snapshot = snapshot;
@@ -34,9 +67,11 @@ export class SwarmMonitor {
 	}
 
 	activity(): void {
-		if (this.finished(this.snapshot().posts)) return;
-		this.quiet = 0;
-		if (this.timer) return;
+		const snapshot = this.snapshot();
+		const appended = snapshot.posts.length > this.cursor;
+		const previous = this.latest;
+		if (!this.observe(snapshot) || this.timer || this.quiet >= 5) return;
+		if (appended && previous === this.latest) return;
 		this.timer = setInterval(() => this.tick(), TICK_MS);
 		this.timer.unref();
 	}
@@ -46,130 +81,200 @@ export class SwarmMonitor {
 		this.timer = undefined;
 	}
 
-	private finished(posts: readonly SwarmPost[]): boolean {
-		// A late reply after [done] belongs to the previous task, even on session restore.
-		for (const post of posts) {
-			if (post.seq < this.firstSeq || post.agent !== "coordinator" || post.kind === "control") continue;
-			if (!post.kind && /^\s*\[done\]/i.test(post.text)) {
+	private observe({ posts, members }: MonitorSnapshot): Member[] | undefined {
+		const previous = this.latest;
+		// The log is append-only. Monitor posts and the read/nudge cursors they move are not progress.
+		for (; this.cursor < posts.length; this.cursor++) {
+			const post = posts[this.cursor];
+			if (PROGRAM_MEMBER.test(post.agent)) continue;
+			this.latest = post;
+			if (post.agent !== "coordinator" || post.kind === "control") continue;
+			if (!post.kind && /^\s*\[(done|blocked)\]/i.test(post.text)) {
 				this.done = true;
-				this.firstSeq = post.seq + 1;
 				this.reports.clear();
 			} else if (this.done && (post.kind === "brief" || /^\s*\[task\]/i.test(post.text))) {
+				// Late replies from the previous task must not become new handoffs on restore.
 				this.done = false;
 				this.firstSeq = post.seq;
 			}
 		}
-		if (this.done) this.stop();
-		return this.done;
+		const live = members.filter(
+			(m) => !m.killed && m.stopped_seq === undefined && m.status !== "killed" && !PROGRAM_MEMBER.test(m.name),
+		);
+		if (this.done || !live.some((member) => member.role === "worker")) {
+			this.states.clear();
+			this.stop();
+			return;
+		}
+		if (
+			previous !== this.latest ||
+			live.length !== this.states.size ||
+			live.some((member) => this.states.get(member.name) !== state(member))
+		) {
+			this.quiet = 0;
+			this.since = new Date().toISOString();
+			this.states.clear();
+			for (const member of live) this.states.set(member.name, state(member));
+		}
+		return live;
 	}
 
 	private tick(): void {
 		const snapshot = this.snapshot();
-		if (this.finished(snapshot.posts)) return;
-		const messages: string[] = [];
-		inspect(snapshot, this.firstSeq, (key, evidence, message) => {
+		const live = this.observe(snapshot);
+		if (!live || live.some((m) => state(m) === "working")) return;
+		// A handoff just before the interval fired still gets a full turn to be answered.
+		if (this.latest && Date.now() - Date.parse(this.latest.time) < TICK_MS) return;
+		this.quiet++;
+		const coordinator = live.find((m) => m.role === "coordinator");
+		if (coordinator && live.every((m) => state(m) !== "unknown")) {
+			const stall = inspect(snapshot, this.firstSeq, live, coordinator, this.since);
+			const key = stall.ping ? `mention:${stall.ping}` : stall.kind;
 			const previous = this.reports.get(key);
-			if (previous && evidence < previous.evidence) return;
-			const count = previous?.evidence === evidence ? previous.count : 0;
-			if (count >= 3) return;
-			this.reports.set(key, { evidence, count: count + 1 });
-			messages.push(message);
-		});
-		if (messages.length) {
-			this.quiet = 0;
-			this.notify(`[swarm-monitor] ${messages.join("; ")}. Check read_board and swarm_status. No reply needed.`);
-		} else if (++this.quiet >= 5) this.stop();
+			let count = previous?.seq === stall.seq ? previous.count : 0;
+			if (count < 3 && (this.quiet - 1) % 3 === 0) {
+				const recipient = count === 0 && stall.ping ? stall.ping : coordinator.name;
+				count++;
+				this.reports.set(key, { seq: stall.seq, count });
+				this.notify(`@${recipient} [stall] ${stall.message}`);
+			}
+			if (count < 3) return;
+		}
+		if (this.quiet >= 5) this.stop();
 	}
 }
 
-function waiting(member: Member): boolean {
-	return member.status === "waiting" || (member.status === undefined && member.wait_since !== undefined);
+function state(member: Member): string {
+	if (member.activeTool !== undefined || member.status === "running") return "working";
+	switch (member.status) {
+		case "working":
+		case "waiting":
+		case "queued":
+		case "stopped":
+		case "interrupted":
+		case "error":
+		case "completed":
+			return member.status;
+		default:
+			return member.status === undefined && member.wait_since !== undefined ? "waiting" : "unknown";
+	}
 }
 
 function inspect(
 	snapshot: MonitorSnapshot,
 	firstSeq: number,
-	report: (key: string, evidence: number, message: string) => void,
-): void {
-	const members = new Map<string, Member>();
-	for (const member of snapshot.members) {
-		if (member.killed || member.stopped_seq !== undefined) continue;
-		if (member.status === "stopped" || member.status === "killed" || member.status === "terminated") continue;
-		members.set(member.name, member);
-	}
-	const coordinator = members.get("coordinator");
-	const pending = new Map<string, number>();
-	const waits = new Map<string, string>();
-	const now = Date.now();
-	let unread = 0;
-	let progress = 0;
+	live: Member[],
+	coordinator: Member,
+	since: string,
+): Stall {
+	const members = new Map(live.map((m) => [m.name, m]));
+	const unread: SwarmPost[] = [];
+	const waits = new Map<string, Handoff>();
+	const channels = new Map<string, SwarmPost>();
+	let pending: Handoff | undefined;
+	let head = 0;
+	let addressed = false;
 	for (const post of snapshot.posts) {
-		if (post.seq < firstSeq || post.kind !== undefined || post.text.startsWith("[swarm-monitor]")) continue;
 		const author = members.get(post.agent);
-		if (!author) continue;
-		const time = Date.parse(post.time);
-		if (time > progress) progress = time;
-		if (now - time < TICK_MS) continue;
-		// Routes expand broadcasts, even when only one member is subscribed. They are not direct asks.
+		if (post.seq < firstSeq || !author) continue;
+		head = post.seq;
+		if (post.kind) continue;
+		if (post.channel && post.channel !== "main") channels.set(post.channel, post);
+		const routes = snapshot.targets(post);
+		if (
+			author !== coordinator &&
+			post.seq > coordinator.last_read_seq &&
+			(!routes.length || routes.includes(coordinator.name))
+		) {
+			unread.push(post);
+			addressed ||= routes.length > 0;
+		}
+		// A broadcast may route to just one worker. Only an explicit name creates a dependency.
 		const mentions = parseMentions(post.text);
-		const targets = snapshot.targets(post).filter((name) => name !== "all" && mentions.includes(name));
-		const latest = author.last_post_seq === post.seq;
-		if (author.role === "worker" && latest && waiting(author) && targets.length === 1) {
-			const target = members.get(targets[0]);
-			if (target && target !== author && target.role === "worker" && waiting(target))
-				waits.set(author.name, target.name);
-		}
-		if (author.role === "worker" && coordinator && coordinator.last_read_seq < post.seq) {
-			if (targets.includes(coordinator.name)) unread = post.seq;
-			else if (
-				mentions.length === 0 &&
-				latest &&
-				(waiting(author) || author.status === "completed" || /^\s*\[(result|done)\]/i.test(post.text))
-			) {
-				report(`result:${author.name}`, post.seq, `unread result #${post.seq} by ${author.name} without a mention`);
-			}
-		}
+		const targets = routes.filter((name) => name !== "all" && name !== author.name && mentions.includes(name));
 		for (const name of targets) {
 			const target = members.get(name);
-			if (target?.role === "worker" && target !== author && target.last_post_seq < post.seq)
-				pending.set(name, post.seq);
+			// A queued worker is waiting for a dependency and cannot take a wake-up.
+			if (!target || target === coordinator || target.status === "stopped" || target.status === "queued") continue;
+			if (target.last_post_seq < post.seq) pending = { post, target: name };
+			if (
+				author !== coordinator &&
+				author.last_post_seq === post.seq &&
+				targets.length === 1 &&
+				state(author) === "waiting"
+			) {
+				waits.set(author.name, { post, target: name });
+			}
 		}
 	}
-	if (unread) report("unread", unread, `coordinator has unread handoffs through #${unread}`);
+	if (unread.length) {
+		const refs = unread.slice(-5).map((p) => `#${p.seq} from ${p.agent}${channelName(p)}`);
+		const reason = addressed ? "unread post" : "unaddressed result";
+		const summary = unread.length === 1 ? reason : `${unread.length} ${reason}s`;
+		return {
+			kind: "unread",
+			seq: unread.at(-1)!.seq,
+			message: `${summary} since ${unread[0].time}. ${refs.join(", ")}.`,
+		};
+	}
+	const chain = waitChain(waits, channels, members);
+	if (chain) return chain;
+	if (pending) {
+		const { post, target } = pending;
+		return {
+			kind: "mention",
+			seq: post.seq,
+			ping: target,
+			message: `${target} has not answered #${post.seq} from ${post.agent}${channelName(post)} since ${post.time}.`,
+		};
+	}
+	const names = live.map((m) => `${m.name} ${state(m)} ${m.last_post_seq >= firstSeq ? `#${m.last_post_seq}` : "—"}`);
+	return { kind: "idle", seq: head, message: `No one working since ${since}. ${names.join(", ")}.` };
+}
 
-	// Only the latest single-recipient handoff of a parked worker supplies an edge.
+function channelName(post: SwarmPost): string {
+	return post.channel && post.channel !== "main" ? ` in #${post.channel}` : "";
+}
+
+function waitChain(
+	waits: Map<string, Handoff>,
+	channels: Map<string, SwarmPost>,
+	members: Map<string, Member>,
+): Stall | undefined {
+	if (waits.size < 2) return;
+	// Start at the head of each open chain even if its last link was posted first.
+	const heads = new Set(waits.keys());
+	for (const { target } of waits.values()) heads.delete(target);
 	const visited = new Set<string>();
-	for (const start of waits.keys()) {
-		const path: string[] = [];
+	for (const start of [...heads, ...waits.keys()]) {
+		const path: SwarmPost[] = [];
 		let name = start;
 		while (waits.has(name) && !visited.has(name)) {
 			visited.add(name);
-			path.push(name);
-			name = waits.get(name)!;
+			const { post, target } = waits.get(name)!;
+			path.push(post);
+			name = target;
 		}
-		const index = path.indexOf(name);
-		if (index < 0) continue;
-		const cycle = path.slice(index).map((worker) => members.get(worker)!);
-		// The newest edge identifies the same cycle even if another path enters it first.
-		const newest = cycle.reduce((a, b) => (a.last_post_seq > b.last_post_seq ? a : b));
-		const evidence = cycle.map((m) => `${m.name} #${m.last_post_seq}`).join(" -> ");
-		report(`cycle:${newest.name}`, newest.last_post_seq, `possible wait cycle: ${evidence} -> ${name}`);
-		for (const worker of cycle) {
-			const target = waits.get(worker.name)!;
-			if (pending.get(target) === worker.last_post_seq) pending.delete(target);
+		const index = path.findIndex((post) => post.agent === name);
+		if (index < 0 && path.length < 2) continue;
+		const links = index < 0 ? path : path.slice(index);
+		const latest = links.reduce((a, b) => (a.seq > b.seq ? a : b));
+		const refs = links.map((p) => `${p.agent} #${p.seq}`).join(" -> ");
+		const channel = latest.channel;
+		let scope = "";
+		if (channel && channel !== "main" && links.every((p) => p.channel === channel)) {
+			const subscribers = [...members.values()].filter((m) => m.role === "worker" && m.channels?.includes(channel));
+			const names = subscribers.map((m) => m.name).join(", ");
+			scope = ` in #${channel} (${names ? `${names}, ` : ""}last #${channels.get(channel)!.seq})`;
 		}
+		const end = links.at(-1)!;
+		const unanswered = index < 0 && members.get(name)!.last_post_seq < end.seq;
+		return {
+			kind: "chain",
+			seq: unanswered ? end.seq : latest.seq,
+			ping: unanswered ? name : undefined,
+			message: `Wait ${index < 0 ? "chain" : "cycle"}${scope} ${refs} -> ${name} since ${latest.time}.`,
+		};
 	}
-	for (const [name, seq] of pending) report(`reply:${name}`, seq, `${name} has not posted since mention #${seq}`);
-
-	// Parked members can wait indefinitely. Require a stalled run, not just a quiet board.
-	const runs = [...members.values()].filter(
-		(m) => m.role === "worker" && (m.status === "running" || m.status === "queued"),
-	);
-	if (!runs.length || runs.some((m) => m.activeTool)) return;
-	for (const member of runs) {
-		const heartbeat = member.lastProgressAt ?? member.startedAt;
-		if (heartbeat === undefined) return;
-		progress = Math.max(progress, heartbeat);
-	}
-	if (now - progress >= 2 * TICK_MS) report("stall", progress, "all active workers stalled for at least 6 minutes");
+	return undefined;
 }

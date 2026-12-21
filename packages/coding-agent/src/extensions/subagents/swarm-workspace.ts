@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
-import { lstatSync, realpathSync } from "node:fs";
-import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
-import { devNull } from "node:os";
+import { constants, lstatSync, realpathSync } from "node:fs";
+import { copyFile, lstat, mkdir, readdir, readFile, realpath } from "node:fs/promises";
+import { devNull, homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
+import { CONFIG_DIR_NAME, getPackageDir } from "../../config.ts";
 import { isPathWithin, pathsEqual, resolvePath } from "../../utils/paths.ts";
 
 export type WorkspaceMode = "inherit" | "share" | "branch";
@@ -99,11 +100,81 @@ export async function prepareWorkspace(
 		throw new Error(`Expected workspace branch ${branch}`);
 	}
 	await git(workspace, "rev-parse", "--verify", "HEAD^{commit}");
+	if (!resume) await snapshotOpenSpec(join(source, "openspec"), join(workspace, "openspec"), signal);
 	return workspace;
 }
 
+const openSpecFiles = {
+	root: /^config\.(?:ya?ml|json)$/,
+	changes: undefined,
+	archive: undefined,
+	change: /^(?:(?:proposal|design|tasks)\.md|\.openspec\.ya?ml)$/,
+	specs: undefined,
+	spec: /^spec\.md$/,
+};
+
+type OpenSpecDirectory = keyof typeof openSpecFiles;
+
+function openSpecChild(parent: OpenSpecDirectory, name: string): OpenSpecDirectory | undefined {
+	if (/^\.|^(?:node_modules|cache|tmp|logs|runtime|private|secrets?|credentials?)$/i.test(name)) return;
+	if (parent === "root" && name === "changes") return "changes";
+	if ((parent === "root" || parent === "change") && name === "specs") return "specs";
+	if (parent === "specs") return "spec";
+	if (parent === "changes" && name === "archive") return "archive";
+	if (parent === "changes" || parent === "archive") return "change";
+}
+
+// A checkout can itself contain a tracked symlink at any level.
+async function snapshotOpenSpec(
+	source: string,
+	target: string,
+	signal?: AbortSignal,
+	kind: OpenSpecDirectory = "root",
+): Promise<void> {
+	signal?.throwIfAborted();
+	if (!lstatSync(source, { throwIfNoEntry: false })?.isDirectory()) return;
+	const existing = lstatSync(target, { throwIfNoEntry: false });
+	if (existing && !existing.isDirectory()) return;
+	if (!existing) await mkdir(target, { mode: 0o700 });
+	for (const entry of await readdir(source, { withFileTypes: true })) {
+		signal?.throwIfAborted();
+		const { name } = entry;
+		const from = join(source, name);
+		const to = join(target, name);
+		if (entry.isDirectory()) {
+			const child = openSpecChild(kind, name);
+			if (child) await snapshotOpenSpec(from, to, signal, child);
+		} else if (entry.isFile() && openSpecFiles[kind]?.test(name) && !lstatSync(to, { throwIfNoEntry: false })) {
+			await copyFile(from, to, constants.COPYFILE_EXCL);
+		}
+	}
+}
+
+type WorkspaceResources = { projectDir: string; agentDir: string };
+
+function isSkillFile(path: string, { projectDir, agentDir }: WorkspaceResources): boolean {
+	for (const [base, folder] of [
+		[getPackageDir(), "skills"],
+		[agentDir, "skills"],
+		[homedir(), ".agents/skills"],
+		[projectDir, ".agents/skills"],
+		[projectDir, `${CONFIG_DIR_NAME}/skills`],
+	] as const) {
+		if (!isPathWithin(join(base, folder), path)) continue;
+		// Resolve the trusted base separately so a redirected skills root cannot expand access.
+		if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) continue;
+		if (isPathWithin(join(realpathSync(base), folder), realpathSync(path))) return true;
+	}
+	return false;
+}
+
 /** Rewrite only isolated built-in calls; the parent still dispatches them through ctx.executeTool. */
-export function workspaceInput(cwd: string, tool: string, input: Record<string, unknown>): Record<string, unknown> {
+export function workspaceInput(
+	cwd: string,
+	tool: string,
+	input: Record<string, unknown>,
+	resources?: WorkspaceResources,
+): Record<string, unknown> {
 	if (tool === "bash" || tool === "powershell") {
 		if (typeof input.command !== "string") throw new Error(`Missing ${tool} command`);
 		if (tool === "bash") {
@@ -121,7 +192,8 @@ export function workspaceInput(cwd: string, tool: string, input: Record<string, 
 	const path = optional && input.path === undefined ? "." : input.path;
 	if (typeof path !== "string") throw new Error(`Missing ${tool} path`);
 	const absolute = resolvePath(path, cwd);
-	if (!isPathWithin(cwd, absolute) || !isPathWithin(destination(cwd), destination(absolute))) {
+	const local = isPathWithin(cwd, absolute) && isPathWithin(destination(cwd), destination(absolute));
+	if (!local && !(tool === "read" && resources && isSkillFile(absolute, resources))) {
 		throw new Error(`Path outside workspace: ${path}`);
 	}
 	return { ...input, path: absolute };

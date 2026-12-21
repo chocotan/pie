@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,6 +11,7 @@ import {
 	type JsonObject,
 } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { getPackageDir } from "../../src/config.ts";
 import { isToolCallEventType, type ToolCallEvent, type ToolResultEvent } from "../../src/core/extensions/types.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { createSubagentsExtension, type SubagentRecord } from "../../src/extensions/subagents/index.ts";
@@ -68,7 +69,7 @@ function call(name: string, args: JsonObject) {
 	return fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 }
 
-async function delegate(args: Record<string, string>, ...child: FauxResponseStep[]) {
+async function delegate(args: JsonObject, ...child: FauxResponseStep[]) {
 	harness.setResponses([call("Agent", { ...args, run_in_background: false }), ...child, fauxAssistantMessage("Done")]);
 	await harness.session.prompt("Delegate this task to the swarm");
 	return getToolResult(harness, "Agent");
@@ -76,6 +77,39 @@ async function delegate(args: Record<string, string>, ...child: FauxResponseStep
 
 describe.each(["share", "branch"] as const)("Swarm %s workspace", (mode) => {
 	const args = { swarm: "author", workspace_mode: mode, prompt: "Edit tracked.txt and write a report" };
+
+	it("reads trusted skills and untracked OpenSpec inputs through the parent from a coordinator fork", async () => {
+		const projectSkill = join(harness.tempDir, ".agents/skills/openspec/SKILL.md");
+		const builtinSkill = join(getPackageDir(), "skills/ponytail/SKILL.md");
+		await mkdir(join(harness.tempDir, ".agents/skills/openspec"), { recursive: true });
+		await mkdir(join(harness.tempDir, "openspec/changes"), { recursive: true });
+		await writeFile(projectSkill, "Project skill");
+		await writeFile(join(harness.tempDir, "openspec/config.yaml"), "schema: spec-driven");
+		const result = await delegate(
+			{
+				...args,
+				prompt: "Read the project instructions",
+				subagent_type: "researcher",
+				fork: "coordinator",
+				inherit_context: true,
+			},
+			call("read", { path: projectSkill }),
+			call("read", { path: builtinSkill, limit: 3 }),
+			call("read", { path: "openspec/config.yaml" }),
+			call("swarm_wait", { since: 1 }),
+		);
+		expect(result.details).toMatchObject({ status: "waiting", workspaceMode: mode });
+		const { workspace } = result.details as SubagentRecord;
+		expect(calls).toMatchObject([
+			{ toolName: "read", input: { path: projectSkill } },
+			{ toolName: "read", input: { path: builtinSkill } },
+			{ toolName: "read", input: { path: join(workspace!, "openspec/config.yaml") } },
+		]);
+		expect(results.map((r) => r.isError)).toEqual([false, false, false]);
+		expect(getMessageText(results[0])).toContain("Project skill");
+		expect(getMessageText(results[1])).toContain("ponytail");
+		expect(getMessageText(results[2])).toContain("spec-driven");
+	});
 
 	it("rebases built-in file calls through the parent's hooks and preserves the parent draft", async () => {
 		const parentTools = harness.session.getAllTools();

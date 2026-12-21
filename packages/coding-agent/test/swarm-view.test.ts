@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
 	getKeybindings,
 	setKeybindings,
@@ -6,9 +9,10 @@ import {
 	type TuiMouseEvent,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import type { SwarmPost } from "../src/extensions/subagents/swarm-board.ts";
+import { SwarmPane } from "../src/extensions/subagents/swarm-pane.ts";
 import { type SwarmSnapshot, type SwarmTab, SwarmView } from "../src/extensions/subagents/swarm-view.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
@@ -124,6 +128,114 @@ describe("SwarmView", () => {
 		view.handleInput("\x11");
 		expect(done).toHaveBeenCalledOnce();
 		expect(vi.getTimerCount()).toBe(0);
+		view.dispose();
+	});
+
+	it("combines a plan with public worker status and optional cited narration without loading resources", async () => {
+		const { view, snapshot, text, mouse } = setup("overview", 40);
+		const directory = await mkdtemp(join(tmpdir(), "pie-swarm-overview-"));
+		onTestFinished(() => rm(directory, { recursive: true, force: true }));
+		const fetch = vi.fn();
+		vi.stubGlobal("fetch", fetch);
+		const worker = {
+			...snapshot.members[0],
+			profile: "auditor",
+			channels: ["main", "review"],
+			thinking: "private reasoning",
+			output: "private transcript",
+		};
+		snapshot.members = [worker];
+		snapshot.pane = new SwarmPane(directory);
+		await snapshot.pane.writePlan({
+			goal: { title: "Repair the parser output", line: "Check all callers" },
+			tasks: { worker: "Review empty text" },
+			threads: [{ id: "t-input", title: "Inputs", goal: "Allow empty strings", tasks: ["worker"] }],
+		});
+		const live = text();
+		expect(live).toContain("Goal  Repair the parser output · Check all callers");
+		expect(live).toContain("Inputs · Allow empty strings");
+		expect(live).toContain("@worker · Review empty text · running · #9");
+		expect(live).toContain("@worker · worker · auditor · running");
+		expect(live).toContain("Channels  main · dev");
+		expect(live).toContain("#main #review");
+		expect(live).not.toMatch(/Narrator|private/);
+		await snapshot.pane.writeView(
+			{
+				version: 1,
+				as_of_seq: 5,
+				headline: "<img src=https://example.invalid/>\x1b]52;c;secret\x07\x1b[2J",
+				milestones: [{ id: "m-5", text: "Found the issue", refs: [{ seq: 5 }] }],
+				attention: [
+					{
+						id: "a-5",
+						title: "Clarify",
+						kind: "decision",
+						severity: "med",
+						why: "New case",
+						refs: [{ member: "worker" }],
+					},
+				],
+				workstreams: [
+					{
+						id: "w",
+						title: "Parser",
+						state: "review",
+						owners: ["worker"],
+						note: "Evidence posted",
+						refs: [{ seq: 5 }],
+					},
+				],
+			},
+			snapshot.posts,
+		);
+		expect(text()).toContain("Narrator · as of #5  <img src=https://example.invalid/>");
+		expect(text()).toContain("decision · med  Clarify · New case  @worker");
+		expect(text()).toContain("Parser · @worker · review · Evidence posted  #5");
+		expect(text()).toContain("Milestone · Found the issue  #5");
+		expect(view.render(100).join("\n")).not.toMatch(/\x1b\]|\x1b\[2J|\x07/);
+		expect(fetch).not.toHaveBeenCalled();
+		view.handleInput("\x1b[D");
+		expect(text()).toContain("Narrator · as of #5");
+		expect(text()).not.toMatch(/Review empty text|running|#review|#9/);
+		view.handleInput("\x1b[D");
+		expect(text()).not.toMatch(/Narrator|Found the issue|#5/);
+		mouse("[Live]");
+		mouse("Members");
+		expect(text()).toContain("#main #review");
+		expect(text()).not.toContain("private");
+		view.dispose();
+	});
+
+	it("replays only validated screenshots through the selected post and jumps to their board evidence", async () => {
+		const { view, snapshot, text, mouse } = setup("overview", 35);
+		const directory = await mkdtemp(join(tmpdir(), "pie-swarm-timeline-"));
+		onTestFinished(() => rm(directory, { recursive: true, force: true }));
+		const folder = join(directory, "artifacts", "worker");
+		await mkdir(folder, { recursive: true });
+		const before = join(folder, "before.png");
+		const after = join(folder, "after.jpg");
+		await writeFile(before, "image");
+		await writeFile(after, "image");
+		snapshot.pane = new SwarmPane(directory);
+		snapshot.posts = [
+			post(1, "Screenshot: https://example.invalid/t.png | unverified"),
+			{ ...post(5, `Screenshot: ${before} | Baseline`), channel: "dev" },
+			post(9, `Screenshot: ${after} | Aligned headers`),
+		];
+		expect(text()).toContain("Screenshots (2)");
+		expect(text()).toContain("#5 @worker · dev  Baseline");
+		expect(text()).toContain("#9 @worker · main  Aligned headers");
+		expect(text()).not.toContain("unverified");
+		view.handleInput("\x1b[D");
+		expect(text()).toContain("Screenshots (1)");
+		expect(text()).not.toMatch(/after.jpg|Aligned headers/);
+		view.handleInput("\x1b[D");
+		expect(text()).not.toMatch(/Screenshots|before.png/);
+		view.handleInput("\x1b[C");
+		expect(mouse("#5 @worker")?.handled).toBe(true);
+		expect(text()).toContain("[Board]");
+		expect(text()).toContain("› #5 @worker");
+		expect(text()).not.toContain("Aligned headers");
 		view.dispose();
 	});
 

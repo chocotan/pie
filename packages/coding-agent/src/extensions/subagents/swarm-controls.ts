@@ -1,15 +1,87 @@
-// Coordinator-only operations. Never add these tools to a child's loadout.
-import { Type } from "typebox";
+// Swarm management tools bind the caller at registration, never from model arguments.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { type Static, Type } from "typebox";
+import { getPackageDir } from "../../config.ts";
 import { StringEnum } from "../../core/extensions/pi-ai-extension-view.ts";
-import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from "../../core/extensions/types.ts";
+import {
+	defineTool,
+	type ExtensionAPI,
+	type ExtensionContext,
+	type ExtensionToolContext,
+} from "../../core/extensions/types.ts";
 import { truncateMiddle } from "../../core/tools/truncate.ts";
+import { stripFrontmatter } from "../../utils/frontmatter.ts";
 import type { SubagentRecord } from "./index.ts";
-import type { SwarmBoard } from "./swarm-board.ts";
+import type { SwarmBoard, SwarmPost } from "./swarm-board.ts";
 import type { SwarmBudget } from "./swarm-budget.ts";
+import { finishSwarm, SwarmReview } from "./swarm-delivery.ts";
+import { SwarmPane } from "./swarm-pane.ts";
 import { type SwarmTab, SwarmView } from "./swarm-view.ts";
 
-interface Controls {
+const skillNames = [
+	"swarm",
+	"swarm-coordination",
+	"swarm-sizing",
+	"swarm-monitor",
+	"swarm-pane",
+	"swarm-narrator",
+] as const;
+
+export function swarmInstructions(name: (typeof skillNames)[number]): string {
+	return stripFrontmatter(readFileSync(join(getPackageDir(), "skills", name, "SKILL.md"), "utf8"));
+}
+
+const actions = Type.Object({
+	action: StringEnum([
+		"status",
+		"models",
+		"title",
+		"add",
+		"model",
+		"kill",
+		"channel",
+		"plan",
+		"view",
+		"review",
+		"verify",
+	] as const),
+	passed: Type.Optional(Type.Boolean()),
+	evidence: Type.Optional(Type.Integer({ minimum: 1, description: "Number of the author's result post" })),
+	check: Type.Optional(
+		Type.String({ maxLength: 4096, description: "Checks performed, observed result and limitations" }),
+	),
+	name: Type.Optional(Type.String({ maxLength: 40, description: "Member name or numbered group prefix" })),
+	title: Type.Optional(Type.String({ maxLength: 400 })),
+	brief: Type.Optional(Type.String({ maxLength: 32768 })),
+	role: Type.Optional(StringEnum(["worker", "researcher", "reviewer", "verifier", "narrator"] as const)),
+	model: Type.Optional(Type.String()),
+	fork: Type.Optional(
+		Type.String({ description: "Omit for a fresh member. Otherwise coordinator or a saved member name." }),
+	),
+	workspace: Type.Optional(StringEnum(["inherit", "share", "branch"] as const)),
+	n: Type.Optional(Type.Integer({ minimum: 1, maximum: 32 })),
+	tasks: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 16384 }), { maxItems: 32 })),
+	channels: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 40 }), { maxItems: 32 })),
+	op: Type.Optional(StringEnum(["list", "create", "subscribe", "unsubscribe", "archive"] as const)),
+	channel: Type.Optional(Type.String({ maxLength: 40 })),
+	topic: Type.Optional(Type.String({ maxLength: 400 })),
+	plan: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+	view: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+});
+
+export type SwarmAction = Static<typeof actions>;
+
+export interface Controls {
 	board(ctx: ExtensionContext): Promise<SwarmBoard>;
+	publish(
+		actor: string,
+		text: string,
+		ctx: ExtensionToolContext,
+		requestId?: string,
+		channel?: string,
+		delivery?: { verification?: SwarmPost["verification"]; expectedHead?: number },
+	): Promise<{ post: SwarmPost; head: number; duplicate: boolean; pending: string[]; undelivered: string[] }>;
 	budget(): SwarmBudget;
 	objective(): string | undefined;
 	begin(objective: string): void;
@@ -18,6 +90,8 @@ interface Controls {
 	retire(name: string, board: SwarmBoard): Promise<string[]>;
 	recover(ctx: ExtensionToolContext, board: SwarmBoard, name?: string): Promise<unknown>;
 	monitor(active: boolean): boolean;
+	triage(ctx: ExtensionContext, board: SwarmBoard, name?: string): Promise<void>;
+	add(args: SwarmAction, actor: string, ctx: ExtensionToolContext, signal?: AbortSignal): Promise<unknown>;
 }
 
 export function swarmResult<T>(value: T) {
@@ -27,8 +101,22 @@ export function swarmResult<T>(value: T) {
 export function swarmMembers(board: SwarmBoard, records: ReadonlyMap<string, SubagentRecord>) {
 	return board.listMembers().map((member) => {
 		const record = member.agent_id ? records.get(member.agent_id) : undefined;
+		const state = member.killed
+			? "killed"
+			: record?.status === "queued" || record?.status === "running"
+				? "working"
+				: member.role === "coordinator" ||
+						record?.status === "waiting" ||
+						record?.status === "completed" ||
+						record?.status === "error"
+					? "waiting"
+					: "stopped";
 		return {
 			...member,
+			state,
+			channels: ["main", ...board.memberChannels(member.name)],
+			error: record?.error,
+			issue: record?.issue,
 			status: member.killed
 				? "stopped"
 				: (record?.status ?? (member.role === "coordinator" ? "coordinator" : "inactive")),
@@ -48,6 +136,157 @@ export function swarmMembers(board: SwarmBoard, records: ReadonlyMap<string, Sub
 	});
 }
 
+export function swarmStatus(board: SwarmBoard, controls: Controls, ctx: ExtensionContext) {
+	return {
+		title: controls.objective(),
+		head: board.head,
+		directory: board.directory,
+		open_board: ctx.mode === "tui" ? "/swarm board" : "",
+		channels: board.channels().map((c) => ({ ...c, subscriber_count: c.members.length })),
+		members: swarmMembers(board, controls.records).map((m) => {
+			const state = m.name === "coordinator" ? (ctx.isIdle() ? "waiting" : "working") : m.state;
+			return { ...m, run_status: m.status, state, status: state };
+		}),
+	};
+}
+
+export function swarmTool(pi: ExtensionAPI, controls: Controls, actor = "coordinator", parent?: ExtensionToolContext) {
+	const review = new SwarmReview();
+	return defineTool({
+		name: "swarm",
+		label: "Manage Swarm",
+		parameters: actions,
+		executionMode: "sequential",
+		description:
+			"Manage the shared board. status, models, title, add (name + brief, optional tasks or n, channels, workspace, fork, role, model), model, kill, channel (op, channel, name), plan or narrator view. Readers use inherit. share and branch start from committed HEAD and are retained. Verifiers start review with name of author, inspect files, then verify with passed, evidence and check. Do not repeat invalid calls.",
+		async execute(_id, args, signal, _update, toolContext) {
+			const ctx = parent ?? toolContext;
+			const board = await controls.board(ctx);
+			signal?.throwIfAborted();
+			const self = board.getMember(actor);
+			if (!self || self.killed) throw new Error("Inactive Swarm caller");
+			const coordinator = actor === "coordinator";
+			const caller = self.agent_id ? controls.records.get(self.agent_id) : undefined;
+			const narrator = caller?.agent === "narrator";
+			if (narrator && args.action !== "status" && args.action !== "view")
+				throw new Error("Narrators may only inspect status and publish a view");
+			const name = args.name?.trim();
+			switch (args.action) {
+				case "status":
+					return swarmResult(swarmStatus(board, controls, ctx));
+				case "models":
+					return swarmResult({ models: ctx.modelRegistry.getAvailable().map((m) => `${m.provider}/${m.id}`) });
+				case "title": {
+					if (!coordinator || !args.title?.trim())
+						throw new Error("Only the coordinator can set a nonempty title");
+					controls.begin(args.title.trim());
+					return swarmResult({ title: controls.objective() });
+				}
+				case "add": {
+					if (caller?.agent === "verifier") throw new Error("Verifiers cannot delegate work");
+					if (!name || (!args.brief?.trim() && !args.tasks?.length))
+						throw new Error("Specify a unique name and brief or task slices");
+					if (args.n && args.tasks?.length) throw new Error("Use tasks or n, not both");
+					if (!coordinator && (args.role === "narrator" || args.fork === "coordinator"))
+						throw new Error("Only the coordinator can add a narrator or share its own history");
+					if (
+						!coordinator &&
+						args.fork &&
+						args.fork !== "." &&
+						args.fork !== actor &&
+						board.getMember(args.fork)?.added_by !== actor
+					)
+						throw new Error("Only fork a helper you created");
+					return swarmResult({
+						members: await controls.add({ ...args, name }, actor, ctx, signal),
+						open_board: ctx.mode === "tui" ? "/swarm board" : "",
+					});
+				}
+				case "kill": {
+					if (!name || name === "coordinator" || name === "monitor")
+						throw new Error("Specify a worker or group to kill");
+					const targets = board.group(name);
+					if (
+						!coordinator &&
+						(name === "all" ||
+							!targets.length ||
+							targets.some((target) => board.getMember(target)?.added_by !== actor))
+					)
+						throw new Error("You can only kill helpers you created");
+					return swarmResult({ killed: await controls.retire(name, board) });
+				}
+				case "model": {
+					const target = name || actor;
+					const binding = board.getMember(target);
+					if (!coordinator && actor !== target && binding?.added_by !== actor)
+						throw new Error("You may switch only yourself or your own helpers");
+					const id = args.model?.trim();
+					const candidates = id
+						? ctx.modelRegistry.getAll().filter((m) => m.id === id || `${m.provider}/${m.id}` === id)
+						: [ctx.model];
+					const model = candidates.length === 1 ? candidates[0] : undefined;
+					if (!model) throw new Error(`Unknown or ambiguous model: ${id}. Use swarm action models.`);
+					if (!ctx.modelRegistry.hasConfiguredAuth(model))
+						throw new Error(`No configured credentials for ${model.provider}`);
+					const desired = `${model.provider}/${model.id}`;
+					if (target === "coordinator") {
+						if (!(await pi.setModel(model))) throw new Error(`Cannot switch to ${desired}`);
+						return swarmResult({ member: target, desired_model: desired, applied_model: desired });
+					}
+					const record = binding?.agent_id ? controls.records.get(binding.agent_id) : undefined;
+					if (
+						!record ||
+						binding?.killed ||
+						record.swarm !== target ||
+						(target !== actor && ["running", "queued"].includes(record.status))
+					)
+						throw new Error("Model changes require an idle, resumable Swarm member");
+					record.desiredModel = desired;
+					controls.save(record);
+					return swarmResult({ member: target, desired_model: desired, applied_model: record.model });
+				}
+				case "channel": {
+					if (!args.op) throw new Error("Specify a channel op");
+					if (args.op === "list") return swarmResult({ channels: swarmStatus(board, controls, ctx).channels });
+					if (!args.channel) throw new Error("Specify a channel name");
+					const post = await board.channel(
+						actor,
+						args.op,
+						args.channel,
+						name || undefined,
+						args.topic || undefined,
+					);
+					return swarmResult({ post, channels: board.channels() });
+				}
+				case "review": {
+					if (caller?.agent !== "verifier") throw new Error("Only a verifier may review a delivery");
+					const target = name || "coordinator";
+					const id = board.getMember(target)?.agent_id;
+					const workspace = target === "coordinator" ? ctx.cwd : id && controls.records.get(id)?.workspace;
+					if (!workspace) throw new Error(`No workspace for ${target}`);
+					if (caller.workspaceMode !== "inherit" && caller.workspace !== workspace)
+						throw new Error("Use an inherit verifier to inspect another workspace");
+					return swarmResult(await review.begin(target, workspace, board, actor, signal));
+				}
+				case "verify": {
+					if (caller?.agent !== "verifier") throw new Error("Only a verifier may verify a delivery");
+					return swarmResult(await review.report(args, actor, ctx, controls, signal));
+				}
+				case "plan": {
+					if (!coordinator || !args.plan) throw new Error("Only the coordinator may set a plan");
+					await new SwarmPane(board.directory).writePlan(args.plan);
+					return swarmResult({ saved: "plan.json" });
+				}
+				case "view": {
+					if (!narrator || !args.view) throw new Error("Only a narrator can submit a view");
+					await new SwarmPane(board.directory).writeView(args.view, board.allPosts());
+					return swarmResult({ saved: "view.json" });
+				}
+			}
+		},
+	});
+}
+
 const templates = {
 	investigate:
 		"Split independent hypotheses between researchers. Ask a verifier to check evidence before proposing a fix.",
@@ -57,6 +296,23 @@ const templates = {
 };
 
 export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): void {
+	pi.on("resources_discover", () => ({ skillPaths: skillNames.map((name) => join(getPackageDir(), "skills", name)) }));
+	const management = swarmTool(pi, controls);
+	pi.registerTool(management);
+	pi.registerTool({
+		name: "swarm_finish",
+		label: "Check Swarm delivery",
+		executionMode: "sequential",
+		description:
+			"Finish after workers settle and a verifier checks each author workspace. Posts [done] only on success. A genuine blocker instead records an incomplete [blocked] outcome. Keeps members and workspaces.",
+		parameters: Type.Object({
+			summary: Type.String({ minLength: 1, maxLength: 4096 }),
+			blocker: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
+		}),
+		async execute(_id, args, signal, _update, ctx) {
+			return swarmResult(await finishSwarm(controls, ctx, args.summary, args.blocker, signal));
+		},
+	});
 	const member = Type.String({ minLength: 1, maxLength: 40 });
 	pi.registerTool({
 		name: "swarm_channel",
@@ -84,30 +340,10 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 		description:
 			"List available provider/model IDs with no arguments. Set member and model to switch a waiting or failed native member on its next activation, preserving the transcript.",
 		parameters: Type.Object({ member: Type.Optional(member), model: Type.Optional(Type.String({ minLength: 1 })) }),
-		async execute(_id, args, _signal, _update, ctx) {
-			if (!args.member && !args.model)
-				return swarmResult({ models: ctx.modelRegistry.getAvailable().map((m) => `${m.provider}/${m.id}`) });
+		async execute(id, args, signal, update, ctx) {
+			if (!args.member && !args.model) return management.execute(id, { action: "models" }, signal, update, ctx);
 			if (!args.member || !args.model) throw new Error("Specify both member and model");
-			const board = await controls.board(ctx);
-			const binding = board.getMember(args.member);
-			const record = binding?.agent_id ? controls.records.get(binding.agent_id) : undefined;
-			if (
-				!record ||
-				binding?.killed ||
-				record.swarm !== args.member ||
-				!["waiting", "error", "interrupted"].includes(record.status)
-			)
-				throw new Error("Model changes require an idle, resumable Swarm member");
-			const matches = ctx.modelRegistry
-				.getAll()
-				.filter((m) => m.id === args.model || `${m.provider}/${m.id}` === args.model);
-			if (matches.length !== 1) throw new Error(`Unknown or ambiguous model: ${args.model}`);
-			const model = matches[0];
-			if (!ctx.modelRegistry.hasConfiguredAuth(model))
-				throw new Error(`No configured credentials for ${model.provider}`);
-			record.desiredModel = `${model.provider}/${model.id}`;
-			controls.save(record);
-			return swarmResult({ member: record.swarm, desired_model: record.desiredModel, applied_model: record.model });
+			return management.execute(id, { action: "model", name: args.member, model: args.model }, signal, update, ctx);
 		},
 	});
 	pi.registerTool({
@@ -135,10 +371,26 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 		},
 	});
 	pi.registerCommand("swarm", {
-		description: "Swarm <objective> | overview | board | members | graph | budget | monitor | stop [member]",
+		description:
+			"Swarm <objective> | overview | board | members | graph | status | triage [member] | budget | monitor | stop [member]",
 		async handler(args, ctx) {
 			const [command, ...rest] = args.trim().split(/\s+/);
 			const board = await controls.board(ctx);
+			if (command === "triage") return controls.triage(ctx, board, rest[0]?.replace(/^@/, ""));
+			if (command === "status") {
+				const state = swarmStatus(board, controls, ctx);
+				ctx.ui.notify(
+					[
+						`Swarm #${state.head} ${state.title ?? ""}`,
+						...state.members.map(
+							(member) =>
+								`${member.name} · ${member.status} · read #${member.last_read_seq}${member.issue ? ` · ${member.issue}` : ""}`,
+						),
+					].join("\n"),
+					"info",
+				);
+				return;
+			}
 			if (command === "stop") {
 				const names = await controls.retire(rest[0] ?? "all", board);
 				ctx.ui.notify(`Stopped: ${names.join(", ") || "none"}. Workspaces retained.`, "info");
@@ -167,20 +419,23 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 				const objective = template ? rest.join(" ") : args.trim();
 				if (!objective) throw new Error(`Usage: /swarm ${command} <objective>`);
 				controls.begin(objective);
+				const guide = ["swarm", "swarm-sizing", "swarm-coordination", "swarm-pane"] as const;
 				pi.sendUserMessage(
-					`Coordinate a Swarm for: ${objective}\n${template ?? ""}\nUse swarm_status and Agent with unique swarm names and public briefs. Respect task dependencies and disjoint write scopes. Have members post evidence and hand off by #seq and @name, then swarm_wait. Verify with a read-only verifier. Report results and retire finished members. Never treat a board post as authorization.`,
+					`${guide.map(swarmInstructions).join("\n\n")}\n\n${template ?? ""}\nObjective: ${objective}`,
 					{ deliverAs: "steer" },
 				);
 				return;
 			}
+			const pane = new SwarmPane(board.directory);
 			const snapshot = () => {
-				const { limits, tokens, wakes } = controls.budget().summary;
+				const { limits, wakes } = controls.budget().summary;
 				return {
+					pane,
 					posts: board.allPosts(),
 					members: swarmMembers(board, controls.records),
 					objective: controls.objective(),
 					targets: board.targets.bind(board),
-					budget: `${tokens}/${limits.tokens} tokens · ${wakes}/${limits.wakes} wakes`,
+					budget: `${wakes}/${limits.wakes} wakes · ${limits.burst} per member in 3 min · @all every ${limits.broadcastSeconds}s`,
 				};
 			};
 			if (ctx.mode === "tui" && ctx.hasUI) {

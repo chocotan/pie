@@ -196,7 +196,7 @@ describe("bundled Ponytail", () => {
 	it("expands every alias into the bundled skill and preserves arguments", async () => {
 		const skills = loadSkillsFromDir({ dir: join(getPackageDir(), "skills"), source: "builtin" });
 		expect(skills.diagnostics).toEqual([]);
-		expect(skills.skills).toHaveLength(6);
+		expect(skills.skills.filter((skill) => skill.name.startsWith("ponytail"))).toHaveLength(6);
 		const { harness } = await setup();
 		for (const alias of ["review", "audit", "debt", "gain", "help"]) {
 			harness.setResponses([fauxAssistantMessage("done")]);

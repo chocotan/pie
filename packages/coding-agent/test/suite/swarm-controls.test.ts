@@ -121,7 +121,7 @@ describe("Swarm coordinator", () => {
 		expect(seen).toContain("Brief for author");
 	});
 
-	it("forks a settled transcript without aliasing the session, identity or billing", async () => {
+	it("forks a settled transcript without aliasing the session or adding charges to the parent", async () => {
 		h.setResponses([wait(1), wait(2)]);
 		const first = await agent("first");
 		const second = await agent("second", { fork: "first" });
@@ -138,7 +138,76 @@ describe("Swarm coordinator", () => {
 				);
 		expect(history(second.sessionFile!)).toEqual(["Brief for first", "Brief for second"]);
 		expect(history(first.sessionFile!)).toEqual(["Brief for first"]);
-		expect(h.sessionManager.getEntries().filter((e) => e.type === "usage" && e.kind === "subagent")).toHaveLength(2);
+		expect(h.sessionManager.getEntries().filter((e) => e.type === "usage")).toHaveLength(0);
+	});
+
+	it.each(["coordinator", "."])(
+		"accepts fork %s during a live coordinator tool call without duplicate history",
+		async (fork) => {
+			let received = "";
+			h.setResponses([
+				fauxAssistantMessage(
+					fauxToolCall("Agent", {
+						prompt: "Review evidence",
+						subagent_type: "researcher",
+						swarm: "analysis",
+						fork,
+						inherit_context: true,
+						resume: "",
+						model: "",
+						task_id: "",
+						workspace_mode: "inherit",
+						run_in_background: false,
+					}),
+					{ stopReason: "toolUse" },
+				),
+				({ messages }) => {
+					received = messages.map(getMessageText).join("\n");
+					return wait(1);
+				},
+				fauxAssistantMessage("Delegated"),
+			]);
+			await h.session.prompt("Coordinator-only sample 637");
+			expect(received.match(/Coordinator-only sample 637/g)).toHaveLength(1);
+			expect(received).toContain("Review evidence");
+			const result = h.session.messages.find((m) => m.role === "toolResult" && m.toolName === "Agent");
+			if (result?.role !== "toolResult") throw new Error("Missing delegation");
+			const member = result.details as SubagentRecord;
+			expect(member).toMatchObject({ status: "waiting", swarm: "analysis" });
+			expect(SessionManager.open(member.sessionFile!).getHeader()?.parentSession).toBe(
+				h.sessionManager.getSessionFile(),
+			);
+		},
+	);
+
+	it("allows explicit inherit for ordinary Agent and TaskExecute and explains incompatible modes", async () => {
+		h.setResponses([
+			fauxAssistantMessage("ordinary"),
+			fauxAssistantMessage("verified"),
+			fauxAssistantMessage("received"),
+		]);
+		expect(
+			(await execute("Agent", { prompt: "read", workspace_mode: "inherit", run_in_background: false })).details,
+		).toMatchObject({ status: "completed" });
+		await execute("TaskCreate", { subject: "Check", description: "Check", agentType: "verifier" });
+		await expect(execute("TaskExecute", { task_ids: ["1"], swarm: false, workspace_mode: "share" })).rejects.toThrow(
+			/swarm: true/,
+		);
+		const batch = await execute("TaskExecute", {
+			task_ids: ["1"],
+			swarm: false,
+			workspace_mode: "inherit",
+			model: "",
+		});
+		const [run] = JSON.parse(getMessageText(batch));
+		expect(await joinAgent(run.agentId)).toMatchObject({ status: "completed", output: "verified" });
+		await h.session.waitForIdle();
+		expect(readTaskState(h.sessionManager).tasks[0].status).toBe("completed");
+	});
+
+	it("explains how to fix an unknown fork before admitting a new member", async () => {
+		await expect(agent("new", { fork: "missing" })).rejects.toThrow(/omit fork/i);
+		expect((await execute("swarm_status")).details).toMatchObject({ head: 0 });
 	});
 
 	it("honors dependency gates and keeps the task assigned while sleeping", async () => {
@@ -189,7 +258,7 @@ describe("Swarm coordinator", () => {
 
 	it("limits broadcasts and wakeups across reload and preserves blocked posts for recovery", async () => {
 		h.setResponses([wait(1), read(), wait(2)]);
-		await command("budget 1 1 1000000 60");
+		await command("budget 1 1 60");
 		const member = await agent("a");
 		const broadcast = { text: "@all sample", request_id: "one" };
 		const copies = await Promise.all([execute("post_message", broadcast), execute("post_message", broadcast)]);
@@ -203,21 +272,40 @@ describe("Swarm coordinator", () => {
 			undelivered: ["a"],
 		});
 		expect((await execute("swarm_status")).details).toMatchObject({
-			budget: { wakes: 1, tokens: expect.any(Number) },
+			budget: { wakes: 1, limits: { wakes: 1, burst: 1, broadcastSeconds: 60 } },
 		});
 		expect((await joinAgent(member.id)).status).toBe("waiting");
 	});
 
-	it("enforces a shared token limit without affecting ordinary subagents", async () => {
-		await command("budget 5 5 1 60");
-		h.setResponses([fauxAssistantMessage("enough to exceed a token"), fauxAssistantMessage("ordinary")]);
-		const first = await agent("bounded");
-		expect(first).toMatchObject({ status: "interrupted", error: "Swarm token budget exhausted" });
-		await expect(agent("blocked")).rejects.toThrow(/token budget/);
-		expect((await execute("Agent", { prompt: "ordinary", run_in_background: false })).details).toMatchObject({
-			status: "completed",
-			output: "ordinary",
+	it("ignores exhausted token counters from saved sessions and writes only wake limits", async () => {
+		h.sessionManager.appendCustomEntry("pie.swarm-budget", {
+			limits: { wakes: 64, burst: 8, tokens: 2_000_000, broadcastSeconds: 60 },
+			wakes: 11,
+			tokens: 2_050_864,
+			recent: [],
 		});
+		await reload();
+		h.setResponses([wait(1), read(), wait(2), wait(3)]);
+		const first = await agent("first");
+		expect(first.status).toBe("waiting");
+		await execute("post_message", { text: "@first continue" });
+		expect((await joinAgent(first.id)).status).toBe("waiting");
+		expect((await agent("second")).status).toBe("waiting");
+		const limits = { wakes: 64, burst: 8, broadcastSeconds: 60 };
+		expect(JSON.parse(getMessageText(await execute("swarm_status"))).budget).toEqual({ limits, wakes: 12 });
+		const entries = h.sessionManager
+			.getEntries()
+			.filter((e) => e.type === "custom" && e.customType === "pie.swarm-budget");
+		expect(entries).toHaveLength(2);
+		const latest = entries.at(-1);
+		expect(latest?.type === "custom" && latest.data).toEqual({
+			limits,
+			wakes: 12,
+			recent: [{ member: "first", time: expect.any(Number) }],
+		});
+		expect(h.sessionManager.getEntries().some((e) => e.type === "usage")).toBe(false);
+		await command("budget");
+		expect(notify.mock.lastCall?.[0]).not.toMatch(/tokens|cost/i);
 	});
 
 	it("retires waiting and active members but leaves the independent worker running", async () => {
