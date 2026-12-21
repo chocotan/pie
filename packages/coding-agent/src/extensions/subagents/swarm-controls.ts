@@ -154,9 +154,6 @@ export function swarmStatus(board: SwarmBoard, controls: Controls, ctx: Extensio
 	};
 }
 
-// Each activation owns its review. A stopped or replaced verifier cannot leave a live review behind.
-const activeReviews = new WeakMap<SubagentRecord, SwarmReview>();
-
 export function swarmTool(pi: ExtensionAPI, controls: Controls, actor = "coordinator", parent?: ExtensionToolContext) {
 	const review = new SwarmReview();
 	return defineTool({
@@ -287,7 +284,6 @@ export function swarmTool(pi: ExtensionAPI, controls: Controls, actor = "coordin
 					if (caller.workspaceMode !== "inherit" && caller.workspace !== workspace)
 						throw new Error("Use an inherit verifier to inspect another workspace");
 					const started = await review.begin(target, workspace, board, actor, signal);
-					activeReviews.set(caller, review);
 					recordActivity(pi, { action: "reviewing", actor, targets: [target], seq: started.evidence });
 					return swarmResult(started);
 				}
@@ -404,7 +400,6 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 			return swarmResult(await controls.recover(ctx, board, args.member));
 		},
 	});
-	const readPosts = new WeakMap<SwarmBoard, Set<number>>();
 	pi.registerCommand("swarm", {
 		description:
 			"Swarm <objective> | overview | board | members | graph | status | triage [member] | budget | monitor | stop [member]",
@@ -444,7 +439,7 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 				ctx.ui.notify(`Swarm monitor: ${controls.monitor(rest[0] === "on") ? "running" : "idle"}`, "info");
 				return;
 			}
-			const tab = command || "overview";
+			const tab = command || "board";
 			if (tab !== "overview" && tab !== "board" && tab !== "members" && tab !== "graph") {
 				if (ctx.mode !== "tui" && ctx.mode !== "rpc")
 					throw new Error("Swarm requires a persistent TUI or RPC session");
@@ -479,36 +474,19 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 					pane,
 					work,
 					posts: board.allPosts(),
-					members: swarmMembers(board, controls.records).map((member) => {
-						if (member.role === "coordinator")
-							return {
-								...member,
-								status: ctx.isIdle() ? "waiting" : "working",
-								model: ctx.model?.id,
-								thinking: ctx.thinkingLevel,
-							};
-						const run = member.agent_id ? controls.records.get(member.agent_id) : undefined;
-						return {
-							...member,
-							thinking: run?.thinking,
-							reviewing: run?.status === "running" ? activeReviews.get(run)?.target : undefined,
-						};
-					}),
+					members: swarmMembers(board, controls.records).map((member) =>
+						member.role === "coordinator" ? { ...member, status: ctx.isIdle() ? "waiting" : "working" } : member,
+					),
 					objective: controls.objective(),
 					targets: board.targets.bind(board),
 					budget: `${wakes}/${limits.wakes} wakes · ${limits.burst} per member in 3 min · @all every ${limits.broadcastSeconds}s`,
 				};
 			};
 			if (ctx.mode === "tui" && ctx.hasUI) {
-				const seen = readPosts.get(board) ?? new Set<number>();
-				readPosts.set(board, seen);
-				await ctx.ui.custom<void>(
-					(ui, _theme, _keys, done) => new SwarmView(ui, snapshot, done, tab as SwarmTab, seen),
-					{
-						overlay: true,
-						overlayOptions: { width: "100%", maxHeight: "100%", margin: 0 },
-					},
-				);
+				await ctx.ui.custom<void>((ui, _theme, _keys, done) => new SwarmView(ui, snapshot, done, tab as SwarmTab), {
+					overlay: true,
+					overlayOptions: { width: "100%", maxHeight: "100%", margin: 0 },
+				});
 				return;
 			}
 			const state = snapshot();

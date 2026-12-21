@@ -28,8 +28,12 @@ function plain(value: string): string {
 		.trim();
 }
 
-/** Resolve assignments, replies and verdicts once for a board prefix, without rendering terminal rows. */
-export function sequenceSteps(posts: readonly SwarmPost[], targets: (post: SwarmPost) => readonly string[]) {
+/** Use participant columns when they fit, otherwise name both ends of every arrow. */
+export function sequenceDiagram(
+	posts: readonly SwarmPost[],
+	targets: (post: SwarmPost) => readonly string[],
+	width: number,
+) {
 	const participants = new Set<string>();
 	const parents = new Map<string, string>();
 	const steps: Step[] = [];
@@ -81,16 +85,6 @@ export function sequenceSteps(posts: readonly SwarmPost[], targets: (post: Swarm
 		if (repeats.length) text = `${text}  ${repeats.join(" · ")}`;
 		steps.push({ seq: post.seq, from, to, label, text, color, returning });
 	}
-	return { steps, participants };
-}
-
-/** Use participant columns when they fit, otherwise name both ends of every arrow. */
-export function sequenceDiagram(
-	posts: readonly SwarmPost[],
-	targets: (post: SwarmPost) => readonly string[],
-	width: number,
-) {
-	const { steps, participants } = sequenceSteps(posts, targets);
 	const rows: string[] = [];
 	const returns = new Map<string, Step[]>();
 	if (!steps.length) return { header: "", rows, returns };

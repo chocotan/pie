@@ -23,8 +23,7 @@ import { theme } from "../../modes/interactive/theme/theme.ts";
 import type { TaskRecord } from "../tasks/index.ts";
 import type { WorkItem } from "../work-panel.ts";
 import type { SwarmMember, SwarmPost } from "./swarm-board.ts";
-import { teamGraph } from "./swarm-dashboard.ts";
-import { SwarmOverview } from "./swarm-overview.ts";
+import { teamGraph, teamOverview } from "./swarm-dashboard.ts";
 import type { SwarmPane } from "./swarm-pane.ts";
 import { sequenceDiagram } from "./swarm-sequence.ts";
 
@@ -35,8 +34,6 @@ export interface SwarmSnapshot {
 	members: readonly (SwarmMember & {
 		status?: string;
 		model?: string;
-		thinking?: string;
-		reviewing?: string;
 		desired_model?: string;
 		profile?: string;
 		channels?: readonly string[];
@@ -72,7 +69,7 @@ function memberStatus(member: SwarmSnapshot["members"][number]): string | undefi
 	return member.killed ? "killed" : (member.status ?? (member.wait_since !== undefined ? "waiting" : undefined));
 }
 
-function memberLines(member: SwarmSnapshot["members"][number]): string {
+function memberLines(member: SwarmSnapshot["members"][number], details: boolean): string {
 	const status = memberStatus(member);
 	const summary = [
 		theme.fg("accent", `@${plain(member.name)}`),
@@ -83,6 +80,7 @@ function memberLines(member: SwarmSnapshot["members"][number]): string {
 		member.channels?.map((channel) => `#${plain(channel)}`).join(" "),
 		`read #${member.last_read_seq}`,
 	].filter(Boolean);
+	if (!details) return summary.join(" · ");
 	const model =
 		member.desired_model && member.model !== member.desired_model
 			? `${member.model} → ${member.desired_model}`
@@ -106,19 +104,10 @@ function citations(refs: readonly { seq?: number; member?: string }[]): string {
 	);
 }
 
-function memberActivity(posts: readonly SwarmPost[]): string[] {
-	const latest = new Map<string, number>();
-	for (const post of posts) latest.set(post.agent, post.seq);
-	return [theme.bold("Member activity"), ...Array.from(latest, ([name, seq]) => `@${plain(name)} · posted #${seq}`)];
-}
-
-function overviewNotes(
-	snapshot: SwarmSnapshot,
-	posts: readonly SwarmPost[],
-	live: boolean,
-	pane: ReturnType<SwarmPane["snapshot"]> | undefined,
-): string[] {
-	const rows: string[] = [];
+function overview(snapshot: SwarmSnapshot, posts: readonly SwarmPost[], live: boolean, width: number): string[] {
+	const pane = snapshot.pane?.snapshot(snapshot.posts);
+	// A plan has no sequence boundary. Showing today's assignments in replay would disclose future work.
+	const rows = live ? teamOverview(snapshot, pane?.plan, width) : [];
 	const head = posts.at(-1)?.seq ?? 0;
 	const view = pane?.view;
 	if (view && view.as_of_seq <= head) {
@@ -140,12 +129,16 @@ function overviewNotes(
 		rows.push(theme.bold(`Screenshots (${frames.length})`));
 		for (const frame of frames) {
 			const source = `#${frame.seq} @${plain(frame.agent)} · ${plain(frame.channel)}`;
-			rows.push(`${theme.fg("accent", source)}  ${plain(frame.caption)}`, `  ${plain(frame.path)}`);
+			rows.push(`${theme.fg("accent", source)}  ${plain(frame.caption)}\n  ${plain(frame.path)}`);
 		}
 	}
-	if (!live) rows.push(...memberActivity(posts));
-	else if (pane?.plan && snapshot.objective && snapshot.objective !== pane.plan.goal.title)
-		rows.push(`${theme.bold("Objective")}  ${plain(snapshot.objective)}`);
+	const updates = posts.filter((post) => !post.kind);
+	if (updates.length) rows.push(`\n${theme.bold("Recent posts")} · ${updates.length} total`);
+	for (const post of updates.slice(-5)) {
+		// Only the board tab displays unverified screenshot declarations verbatim.
+		const summary = pane ? post.text.replace(/^[ \t]*Screenshot:.*$/gm, "").trim() : post.text;
+		rows.push(truncateToWidth(`${theme.fg("accent", author(post))}  ${plain(summary)}`, width));
+	}
 	const channels = new Set(["main"]);
 	for (const post of posts) if (post.channel) channels.add(post.channel);
 	rows.push(`${theme.bold("Channels")}  ${[...channels].map(plain).join(" · ")}`);
@@ -161,7 +154,6 @@ export class SwarmView implements Component, Focusable {
 	private readonly snapshot: () => SwarmSnapshot;
 	private readonly done: () => void;
 	private readonly timer: NodeJS.Timeout;
-	private readonly overview: SwarmOverview;
 	private readonly body = new Container();
 	private readonly blocks: Text[] = [];
 	private readonly expanded = new Set<number>();
@@ -183,17 +175,9 @@ export class SwarmView implements Component, Focusable {
 	private hovered?: Action;
 	private visible: readonly string[] = [];
 	private bodyY = 0;
-	private capacity = 0;
 
-	constructor(
-		tui: TUI,
-		snapshot: () => SwarmSnapshot,
-		done: () => void,
-		initial: SwarmTab = "overview",
-		seen = new Set<number>(),
-	) {
+	constructor(tui: TUI, snapshot: () => SwarmSnapshot, done: () => void, initial: SwarmTab = "overview") {
 		this.tui = tui;
-		this.overview = new SwarmOverview(seen);
 		this.snapshot = snapshot;
 		this.done = done;
 		this.tab = initial;
@@ -208,7 +192,6 @@ export class SwarmView implements Component, Focusable {
 
 	invalidate(): void {
 		this.scroll.invalidate();
-		this.overview.invalidate();
 		this.diagram = undefined;
 		this.input?.invalidate();
 	}
@@ -273,10 +256,6 @@ export class SwarmView implements Component, Focusable {
 		const keys = getKeybindings();
 		const page = Math.max(1, this.scroll.viewportHeight - 1);
 		this.error = undefined;
-		if (!this.input && this.tab === "overview" && this.overview.handleInput(data)) {
-			this.tui.requestRender();
-			return;
-		}
 		if (keys.matches(data, "tui.select.cancel")) {
 			if (!this.input) {
 				this.activate("close");
@@ -296,14 +275,8 @@ export class SwarmView implements Component, Focusable {
 			const visible = this.foldable.filter((post) => post.end > top && post.start < top + this.visible.length);
 			const post = visible.find((p) => p.seq === this.selected) ?? visible[0];
 			if (post) this.togglePost(post);
-		} else if (
-			keys.matches(data, "tui.input.tab") ||
-			keys.matches(data, "app.question.previous") ||
-			keys.matches(data, "tui.editor.cursorWordRight") ||
-			keys.matches(data, "tui.editor.cursorWordLeft")
-		) {
-			const delta =
-				keys.matches(data, "app.question.previous") || keys.matches(data, "tui.editor.cursorWordLeft") ? -1 : 1;
+		} else if (keys.matches(data, "tui.input.tab") || keys.matches(data, "app.question.previous")) {
+			const delta = keys.matches(data, "app.question.previous") ? -1 : 1;
 			this.activate(tabs[(tabs.indexOf(this.tab) + delta + tabs.length) % tabs.length]);
 		} else if (keys.matches(data, "tui.editor.cursorLeft")) this.activate("back");
 		else if (keys.matches(data, "tui.editor.cursorRight")) this.activate("forward");
@@ -332,7 +305,6 @@ export class SwarmView implements Component, Focusable {
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
 		const { x, y } = event;
 		if (event.type === "wheel") {
-			if (this.tab === "overview") return this.overview.handleMouse(event, y - this.bodyY);
 			this.scroll.scrollBy(event.wheelDelta ?? 0);
 			return { handled: true };
 		}
@@ -353,10 +325,8 @@ export class SwarmView implements Component, Focusable {
 			return hover || hoverPost || changed ? { handled: true, render: changed } : undefined;
 		}
 		if (event.button !== "left") return undefined;
-		if (y === this.bodyY + this.capacity) {
-			if (this.input) return this.input.handleMouse({ ...event, x: x - 1, y: 0 });
-			if (this.tab === "overview") return this.overview.filterMouse(event);
-		}
+		if (this.input && y === this.bodyY + this.scroll.viewportHeight)
+			return this.input.handleMouse({ ...event, x: x - 1, y: 0 });
 		if (action) {
 			if (event.type === "press") return { handled: true, render: false };
 			if (event.type !== "click") return undefined;
@@ -372,7 +342,6 @@ export class SwarmView implements Component, Focusable {
 			this.jump(Number(match[0].slice(1)));
 			return { handled: true };
 		}
-		if (this.tab === "overview") return this.overview.handleMouse(event, row);
 		if (post && event.type === "press") return { handled: true, render: false };
 		if (post && event.type === "click") {
 			this.togglePost(post);
@@ -419,9 +388,19 @@ export class SwarmView implements Component, Focusable {
 				return `${header}\n${expanded ? body.text : body.preview}\n${this.hoveredPost === post.seq ? highlightHover(toggle) : toggle}\n`;
 			});
 		}
-		// Historical activity has no reliable live tool state or member cursors.
-		if (!live) return memberActivity(posts);
-		return [theme.bold(`Members (${snapshot.members.length})`), ...snapshot.members.map(memberLines)];
+		const rows = this.tab === "overview" ? overview(snapshot, posts, live, width) : [];
+		if (live) {
+			if (this.tab === "overview") return rows;
+			rows.push(theme.bold(`Members (${snapshot.members.length})`));
+			for (const member of snapshot.members) rows.push(memberLines(member, this.tab === "members"));
+		} else {
+			// Live worker status and read cursors cannot be reconstructed from board history.
+			rows.push(theme.bold("Member activity"));
+			const latest = new Map<string, number>();
+			for (const post of posts) latest.set(post.agent, post.seq);
+			for (const [name, seq] of latest) rows.push(`@${plain(name)} · posted #${seq}`);
+		}
+		return rows;
 	}
 
 	render(width: number): string[] {
@@ -474,51 +453,6 @@ export class SwarmView implements Component, Focusable {
 		if (height >= 7) lines.push(`├${"─".repeat(inner)}┤`);
 		this.bodyY = lines.length;
 		const capacity = Math.max(0, height - lines.length - (height >= 7 ? 2 : 1));
-		this.capacity = capacity;
-		let range = "";
-		if (this.tab === "overview") {
-			this.seek = false;
-			this.foldable.length = 0;
-			const pane = snapshot.pane?.snapshot(snapshot.posts);
-			this.visible = this.overview.render(
-				snapshot,
-				posts,
-				cutoff === undefined,
-				inner,
-				capacity,
-				pane?.plan,
-				overviewNotes(snapshot, posts, cutoff === undefined, pane),
-			);
-		} else range = this.renderScrolled(snapshot, posts, inner, capacity);
-		for (let i = 0; i < capacity; i++) lines.push(frame(this.visible[i] ?? ""));
-		if (this.input) {
-			this.input.focused = this.focused;
-			lines.push(frame(this.input.render(inner)[0]));
-		} else if (this.error) lines.push(frame(theme.fg("warning", this.error)));
-		else if (this.tab === "overview") lines.push(frame(this.overview.footer(inner, this.focused)));
-		else {
-			const hints = [
-				keyHint("tui.select.cancel", "close"),
-				keyHint("tui.input.tab", "tabs"),
-				...(this.foldable.length ? [keyHint("app.tools.expand", "expand/collapse")] : []),
-				"#seq jump",
-				`${keyText("tui.editor.cursorLeft")}/${keyText("tui.editor.cursorRight")} replay`,
-				keyHint("tui.editor.cursorLineEnd", "live"),
-				`${keyText("tui.select.up")}/${keyText("tui.select.down")} scroll`,
-			];
-			while (hints.length > 1 && visibleWidth(hints.join(" · ")) > inner) hints.pop();
-			lines.push(frame(hints.join(" · ")));
-		}
-		lines.push(`╰${range}${"─".repeat(Math.max(0, inner - visibleWidth(range)))}╯`);
-		return lines.slice(0, height).map((line) => truncateToWidth(line, width, ""));
-	}
-
-	private renderScrolled(
-		snapshot: SwarmSnapshot,
-		posts: readonly SwarmPost[],
-		inner: number,
-		capacity: number,
-	): string {
 		const sections = this.sections(snapshot, posts, inner);
 		const graph = this.tab === "graph" ? this.diagram : undefined;
 		if (!sections.length) sections.push(theme.fg("muted", "No posts yet"));
@@ -543,7 +477,7 @@ export class SwarmView implements Component, Focusable {
 		this.scroll.updateLayout(content.length, capacity, () => this.tui.requestRender());
 		if (this.seek) {
 			this.seek = false;
-			if (graph && this.replay !== undefined) this.scroll.scrollTo(graph.rows.length - capacity);
+			if (graph && cutoff !== undefined) this.scroll.scrollTo(graph.rows.length - capacity);
 			else if (this.tab !== "board") this.scroll.scrollToStart();
 			else if (this.selected === undefined) this.scroll.scrollToEnd();
 			else this.scroll.scrollTo(selectedRow, { disableFollow: true });
@@ -553,6 +487,28 @@ export class SwarmView implements Component, Focusable {
 		// While scrolling through the arrows, keep the names aligned with their columns.
 		if (graph?.header && capacity > 1 && top > 0 && top < graph.rows.length - 1) visible[0] = graph.header;
 		this.visible = visible;
-		return capacity && content.length > capacity ? ` ${top + 1}–${top + capacity}/${content.length} ` : "";
+		for (let i = 0; i < capacity; i++) lines.push(frame(this.visible[i] ?? ""));
+		if (this.input) {
+			this.input.focused = this.focused;
+			lines.push(frame(this.input.render(inner)[0]));
+		} else {
+			const hints = [
+				keyHint("tui.select.cancel", "close"),
+				keyHint("tui.input.tab", "tabs"),
+				...(this.foldable.length ? [keyHint("app.tools.expand", "expand/collapse")] : []),
+				"#seq jump",
+				`${keyText("tui.editor.cursorLeft")}/${keyText("tui.editor.cursorRight")} replay`,
+				keyHint("tui.editor.cursorLineEnd", "live"),
+				`${keyText("tui.select.up")}/${keyText("tui.select.down")} scroll`,
+			];
+			while (hints.length > 1 && visibleWidth(hints.join(" · ")) > inner) hints.pop();
+			lines.push(frame(this.error ? theme.fg("warning", this.error) : hints.join(" · ")));
+		}
+		const range =
+			capacity && content.length > capacity
+				? ` ${this.scroll.scrollTop + 1}–${this.scroll.scrollTop + capacity}/${content.length} `
+				: "";
+		lines.push(`╰${range}${"─".repeat(Math.max(0, inner - visibleWidth(range)))}╯`);
+		return lines.slice(0, height).map((line) => truncateToWidth(line, width, ""));
 	}
 }

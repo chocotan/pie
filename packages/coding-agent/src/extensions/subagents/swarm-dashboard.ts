@@ -1,7 +1,6 @@
 // Overview and Graph share the same live assignments. Replay derives relationships solely from board events.
 import { stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { type ThemeColor, theme } from "../../modes/interactive/theme/theme.ts";
-import { sortTasks, type TaskRecord } from "../tasks/index.ts";
 import { elapsed } from "./swarm-activity.ts";
 import type { SwarmPost } from "./swarm-board.ts";
 import type { SwarmPane } from "./swarm-pane.ts";
@@ -38,8 +37,6 @@ function badge(state: string): string {
 	let mark = "○";
 	switch (state) {
 		case "running":
-		case "in progress":
-		case "in review":
 		case "working":
 			color = "accent";
 			mark = "●";
@@ -172,284 +169,76 @@ function summary(item: Node): string {
 		.join(theme.fg("muted", " · "));
 }
 
-type Executor = { label: string; tasks: TaskRecord[]; inReview?: boolean };
-
-function sessionRows(snapshot: SwarmSnapshot, width: number) {
-	const clip = (text: string, room = width) => truncateToWidth(text, Math.max(0, room), "…");
-	const tasks: string[] = [];
-	const background: string[] = [];
-	const work = snapshot.work?.();
-	const ledger = sortTasks(work?.tasks ?? []);
-	const owners = new Map<string, Executor>();
-	const linked = new Map<string, { executor: Executor; startedAt: number }>();
-	const members = new Map<string, Executor>();
-	const jobs: { executor: Executor; status: string; time: string }[] = [];
-	// Match workGraph's ownership rule in both directions, including runs queued before a claim.
-	function register(executor: Executor, id?: string, taskId?: string, startedAt = 0) {
-		if (id) owners.set(id, executor);
-		if (taskId && startedAt >= (linked.get(taskId)?.startedAt ?? 0)) linked.set(taskId, { executor, startedAt });
+/** Put current work and ownership ahead of historical posts and diagnostics. */
+export function teamOverview(snapshot: SwarmSnapshot, plan: Plan, width: number): string[] {
+	const { nodes, work } = team(snapshot, snapshot.posts, plan, true);
+	const rows: string[] = [];
+	const goal = plan ? `${plain(plan.goal.title)} · ${plain(plan.goal.line)}` : plain(snapshot.objective ?? "");
+	if (goal)
+		rows.push(truncateToWidth(`${theme.fg("accent", theme.bold("Goal"))}  ${goal}`, Math.max(1, width * 2 - 4), "…"));
+	if (plan && snapshot.objective && snapshot.objective !== plan.goal.title)
+		rows.push(truncateToWidth(theme.fg("muted", `Objective  ${plain(snapshot.objective)}`), width, "…"));
+	if (work?.tasks.length) {
+		const total = work.tasks.length;
+		const done = work.tasks.filter((task) => task.status === "completed").length;
+		const running = work.tasks.filter((task) => task.status === "in_progress").length;
+		const filled = Math.floor((12 * done) / total);
+		const meter = theme.fg("success", "━".repeat(filled)) + theme.fg("muted", "─".repeat(12 - filled));
+		const counts = width >= 58 ? `   ${running} in progress · ${total - done - running} pending` : "";
+		rows.push(`${theme.bold("Tasks")}  ${width >= 32 ? `${meter}  ` : ""}${done}/${total} completed${counts}`);
 	}
-	for (const member of snapshot.members) {
-		const executor = { label: theme.fg("accent", `@${plain(member.name)}`), tasks: [] };
-		members.set(member.name, executor);
-		register(executor, member.agent_id, member.killed ? undefined : member.taskId, member.startedAt);
-	}
-	for (const member of snapshot.members) {
-		const target = member.reviewing && members.get(member.reviewing);
-		if (target) target.inReview = true;
-	}
-	for (const item of work?.items ?? []) {
-		if (item.kind === "schedule") continue;
-		const { id, status, startedAt, finishedAt } = item.record;
-		if (item.kind === "agent" && item.record.swarm) {
-			const name = item.record.swarm;
-			const executor = members.get(name) ?? { label: theme.fg("accent", `@${plain(name)}`), tasks: [] };
-			register(executor, id, item.record.taskId, startedAt);
-			continue;
-		}
-		const label =
-			item.kind === "shell"
-				? `BG ${publicLabel(item.record.name)}`
-				: `Agent ${publicLabel(item.record.description || item.record.agent)}`;
-		const executor = { label: theme.fg("accent", label), tasks: [] };
-		if (item.kind === "shell") register(executor, `bg:${id}`);
-		else register(executor, id, item.record.taskId, startedAt);
-		jobs.push({ executor, status, time: activationTime(status, startedAt, finishedAt) });
-	}
-	for (const task of ledger) {
-		const executor = task.owner ? owners.get(task.owner) : linked.get(task.id)?.executor;
-		executor?.tasks.push(task);
-		const deps = task.blockedBy.map((id) => `T${plain(id)}`).join(", ");
-		const id = theme.fg("accent", `T${plain(task.id)}`) + (deps ? theme.fg("muted", ` ← ${deps}`) : "");
-		const state = theme.fg(
-			task.status === "completed" ? "success" : task.status === "pending" ? "warning" : "accent",
-			`[${task.status.replaceAll("_", " ")}]`,
-		);
-		const owner = executor ? `  ${executor.label}${executor.inReview ? theme.fg("accent", " · in review") : ""}` : "";
-		const subject = publicLabel(task.subject);
-		const room = width - visibleWidth(id + state) - 2;
-		if (room < 8) {
-			const space = width - visibleWidth(owner) - 2;
-			tasks.push(
-				clip(`${clip(id, width - visibleWidth(state) - 1)} ${state}`),
-				clip(`  ${clip(subject, Math.max(10, space))}${owner}`),
+	const people = [...nodes.values()];
+	if (people.length) {
+		rows.push(`${theme.bold("Team")}  ${totals(people)}`);
+		const nameWidth = Math.min(24, Math.max(10, ...people.map((m) => visibleWidth(plain(m.name)) + 1)));
+		const wide = width >= nameWidth + 52;
+		if (wide)
+			rows.push(
+				theme.fg(
+					"muted",
+					`${pad("Member", nameWidth)}  ${pad("State", 13)}  ${pad("Elapsed", 8)}  Task / activity`,
+				),
 			);
-		} else if (room - visibleWidth(owner) < Math.min(12, visibleWidth(subject)))
-			tasks.push(`${id} ${clip(subject, room)} ${state}`, clip(owner));
-		else tasks.push(`${id} ${clip(subject, room - visibleWidth(owner))} ${state}${owner}`);
-	}
-	for (const { executor, status, time } of jobs) {
-		const ids = executor.tasks.map((task) => `T${plain(task.id)}`).join(", ");
-		const meta = `  ${badge(status)}  ${theme.fg("muted", time)}`;
-		const job = ids ? `${ids}  ${executor.label}` : executor.label;
-		background.push(clip(clip(job, width - visibleWidth(meta)) + meta));
-	}
-
-	return { ledger, tasks, members, background };
-}
-
-/** Build independent, single-line sections for the live dashboard. */
-export function teamOverview(
-	snapshot: SwarmSnapshot,
-	plan: Plan,
-	width: number,
-): {
-	goal: string;
-	progress: string;
-	total: number;
-	done: number;
-	tasks: string[];
-	roster: string[];
-	background: string[];
-	people: string;
-} {
-	const clip = (text: string) => truncateToWidth(text, width, "…");
-	const title = plain(plan?.goal.title ?? snapshot.objective ?? "");
-	const line = plain(plan?.goal.line ?? "");
-	const goal =
-		line && line !== title
-			? `${theme.bold(truncateToWidth(title, Math.max(width - visibleWidth(line) - 3, Math.floor(width * 0.65)), "…"))} · ${theme.fg("muted", line)}`
-			: title && theme.bold(title);
-	const { ledger, tasks, members, background } = sessionRows(snapshot, width);
-	const roster: string[] = [];
-	const posts = new Map<string, SwarmPost>();
-	const briefs = new Map<string, string>();
-	for (const post of snapshot.posts) {
-		if (!post.kind) posts.set(post.agent, post);
-		if (post.kind === "brief") {
-			const brief = briefAssignment(post);
-			if (brief) briefs.set(brief.name, plain(brief.task));
+		const seen = new Set<string>();
+		function add(item: Node) {
+			if (seen.has(item.name)) return;
+			seen.add(item.name);
+			const name = theme.fg("accent", theme.bold(`@${plain(item.name)}`));
+			const time = theme.fg("muted", item.time);
+			const ref = item.ref ? theme.fg("muted", `  #${item.ref}`) : "";
+			const label = wide
+				? `${pad(name, nameWidth)}  ${pad(badge(item.state), 13)}  ${pad(time, 8)}  `
+				: `${name}  ${badge(item.state)}  ${time}`;
+			const detail = summary(item);
+			if (wide)
+				rows.push(`${label}${truncateToWidth(detail, Math.max(1, width - visibleWidth(label + ref)), "…")}${ref}`);
+			else {
+				rows.push(label);
+				rows.push(`  ${truncateToWidth(detail, Math.max(1, width - visibleWidth(ref) - 2), "…")}${ref}`);
+			}
 		}
-	}
-	const states = new Map<string, string>();
-	const nameWidth = Math.min(
-		24,
-		Math.floor(width * 0.4),
-		Math.max(0, ...[...members.values()].map((m) => visibleWidth(m.label))),
-	);
-	let waiting = 0;
-	for (const member of snapshot.members) {
-		const { name } = member;
-		const executor = members.get(name)!;
-		const task = executor.tasks.find((task) => task.status === "in_progress") ?? executor.tasks.at(-1);
-		const state = liveState(member);
-		if (state === "waiting") waiting++;
-		states.set(name, executor.inReview ? "in review" : (task?.status.replaceAll("_", " ") ?? state));
-		const assignment = task
-			? `T${plain(task.id)} · ${publicLabel(task.subject)}`
-			: member.role === "coordinator"
-				? "Coordinate the team"
-				: name === "monitor"
-					? "Check stalled handoffs"
-					: plain(plan?.tasks[name] || briefs.get(name) || member.description || member.profile || member.role);
-		const unlisted = member.taskId && !task && !ledger.some((task) => task.id === member.taskId) ? member.taskId : "";
-		const label = unlisted ? `${/^\d+$/.test(unlisted) ? "T" : ""}${plain(unlisted)} · ${assignment}` : assignment;
-		const pending = task?.blockedBy.filter((id) => ledger.find((other) => other.id === id)?.status !== "completed");
-		const activity = member.reviewing
-			? `Review @${plain(member.reviewing)} · ${label}`
-			: pending?.length
-				? `${label} · waiting for ${pending.map((id) => `T${plain(id)}`).join(", ")}`
-				: label;
-		roster.push(
-			...memberRows(member, pad(executor.label, nameWidth), state, activity, lastPosted(posts.get(name)), width),
-		);
-		if (
-			!plan &&
-			!ledger.length &&
-			member.role === "worker" &&
-			!briefs.has(name) &&
-			!/^(?:monitor|narrator)(?:-\d+)?$/.test(name)
-		)
-			briefs.set(name, activity);
-	}
-	const planned: string[] = [];
-	if (plan) {
-		for (const thread of plan.threads) {
-			const statuses = thread.tasks.map((name) => states.get(name) ?? "planned");
-			planned.push(...statuses);
-			const count = `${statuses.filter((state) => state === "completed").length}/${statuses.length}`;
-			const heading = `${theme.fg("accent", "•")} ${count}  ${theme.bold(plain(thread.title))} · ${plain(thread.goal)}`;
-			const parts = thread.tasks.map((name, i) => assignmentRow(name, statuses[i], plan.tasks[name], width - 2));
-			const group = [heading, ...parts].join("  ");
-			if (visibleWidth(group) <= width) tasks.push(group);
-			else tasks.push(clip(heading), ...parts.map((part) => clip(`  ${part}`)));
+		const lead = nodes.get("coordinator");
+		if (lead) {
+			lead.assignment = "Coordinate the team";
+			add(lead);
 		}
-	} else {
-		for (const [name, assignment] of briefs) {
-			if (members.get(name)?.tasks.length) continue;
-			tasks.push(assignmentRow(name, states.get(name) ?? "assigned", assignment, width));
+		for (const thread of plan?.threads ?? []) {
+			rows.push(
+				truncateToWidth(
+					`${theme.fg("accent", "──")} ${theme.bold(plain(thread.title))} · ${plain(thread.goal)}`,
+					width,
+					"…",
+				),
+			);
+			for (const name of thread.tasks) add(nodes.get(name)!);
 		}
+		for (const item of people) add(item);
 	}
-	if (!tasks.length) tasks.push(clip(theme.fg("muted", "No assignments yet")));
-	const statuses = ledger.length ? ledger.map((task) => task.status.replaceAll("_", " ")) : planned;
-	const done = statuses.filter((s) => s === "completed").length;
-	const running = statuses.filter((s) => s === "in progress" || s === "running" || s === "working").length;
-	const progress = statuses.length
-		? `${done}/${statuses.length} completed${running ? ` · ${running} in progress` : ""}`
-		: "";
-	const people = `${members.size} ${members.size === 1 ? "member" : "members"} · ${waiting} waiting`;
-	return {
-		goal: clip(goal),
-		progress: clip(progress),
-		total: statuses.length,
-		done,
-		tasks,
-		roster,
-		background,
-		people: clip(people),
-	};
-}
-
-function assignmentRow(name: string, state: string, title: string, width: number): string {
-	const label = truncateToWidth(`@${plain(name)}`, Math.floor(width * 0.4), "…");
-	return truncateToWidth(`${theme.fg("accent", label)} ${badge(state)}  ${plain(title)}`, width, "…");
-}
-
-function memberRows(
-	member: Member,
-	name: string,
-	state: string,
-	assignment: string,
-	posted: string,
-	width: number,
-): string[] {
-	const time = theme.fg("muted", activationTime(member.status ?? state, member.startedAt, member.finishedAt));
-	const status = badge(state);
-	const label = `${name}  ${pad(status, 13)}  ${pad(time, 7)}`;
-	// Native file tools include a relative path. Shell titles can contain the entire command.
-	const tool = member.activeTool?.match(/^(?:read|edit|write|find|grep|ls) (.+)$/)
-		? publicLabel(member.activeTool)
-		: member.activeTool?.match(/^[\w.-]+/)?.[0];
-	const channels =
-		member.channels && member.channels.length > 1 ? member.channels.map((c) => `#${plain(c)}`).join(" ") : "";
-	const role = [member.profile && member.profile !== "worker" && plain(member.profile), channels]
-		.filter(Boolean)
-		.join(" · ");
-	const action = tool && theme.fg("accent", tool);
-	const activity = [assignment, action, role].filter(Boolean).join(" · ");
-	const level =
-		member.thinking && /^(off|none|minimal|low|medium|high|xhigh|max|default)$/i.test(member.thinking)
-			? `(${member.thinking})`
-			: "";
-	const modelWidth = Math.max(12, Math.floor(width * 0.28) - level.length);
-	const modelId = plain(member.model ?? "");
-	const modelName = visibleWidth(modelId) > modelWidth ? modelId.slice(modelId.indexOf("/") + 1) : modelId;
-	const model = [truncateToWidth(modelName, modelWidth, "…"), level].filter(Boolean).join(" ");
-	const details = [model, posted].filter(Boolean).join("  ");
-	const suffix = details ? theme.fg("muted", `  ${details}`) : "";
-	const room = width - visibleWidth(label + suffix) - 2;
-	if (room >= Math.min(14, visibleWidth(activity))) {
-		const clipped = visibleWidth(activity) > room;
-		const primary = action ? `${action} · ${assignment}` : assignment;
-		const rows = [`${label}  ${pad(clipped ? primary : activity, room)}${suffix}`];
-		if (role && clipped && width >= 90)
-			rows.push(truncateToWidth(theme.fg("muted", `  ${" ".repeat(visibleWidth(name))}${role}`), width, "…"));
-		return rows;
+	if (work?.tasks.length) {
+		const allTasks = workGraph(work.tasks, work.items, width, "Tasks");
+		rows.push("", ...allTasks);
 	}
-	const compact = `${name} ${status} ${time}`;
-	const age = posted.replace(/^posted /, "").replace(/ ago #\d+$/, " ago");
-	if (width >= 65) {
-		const suffix = [model, age].filter(Boolean).join("  ");
-		const space = width - visibleWidth(compact + suffix) - 4;
-		if (space >= 12)
-			return [
-				`${compact}  ${pad(action ? `${action} · ${assignment}` : assignment, space)}  ${theme.fg("muted", suffix)}`,
-			];
-	}
-	const remaining = width - visibleWidth(compact) - 2;
-	const last = [posted, age].find((value) => visibleWidth(value) <= remaining) ?? "";
-	const space = Math.max(12, width - visibleWidth(model) - 4);
-	const short = action ? `${action} · ${assignment}` : assignment;
-	return [
-		truncateToWidth(`${compact}  ${theme.fg("muted", last)}`, width, "…"),
-		truncateToWidth(`  ${pad(short, space)}  ${theme.fg("muted", model)}`, width, "…"),
-	];
-}
-
-function publicLabel(text: string): string {
-	return plain(text)
-		.replace(/(?:[a-zA-Z]:[\\/]|\\\\|(?<![\w.])\/)\S+/g, "…")
-		.replace(/#(?=\d)/g, "＃");
-}
-
-function activationTime(state: string, startedAt?: number, finishedAt?: number): string {
-	if (state === "queued" || (finishedAt === undefined && state !== "running" && state !== "working")) return "—";
-	return elapsed(startedAt, finishedAt);
-}
-
-function lastPosted(post?: SwarmPost): string {
-	if (!post) return "";
-	const seconds = Math.floor((Date.now() - Date.parse(post.time)) / 1000);
-	if (!Number.isFinite(seconds) || seconds < 0) return "";
-	const age =
-		seconds < 60
-			? `${seconds}s`
-			: seconds < 3600
-				? `${Math.floor(seconds / 60)}m`
-				: seconds < 86400
-					? `${Math.floor(seconds / 3600)}h`
-					: `${Math.floor(seconds / 86400)}d`;
-	return `posted ${age} ago #${post.seq}`;
+	return rows;
 }
 
 /** Keep the event order separate from the current ownership and execution state. */
