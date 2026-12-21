@@ -12,14 +12,12 @@ import {
 import { highlightHover } from "../../modes/interactive/components/hover-style.ts";
 import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
 import { theme } from "../../modes/interactive/theme/theme.ts";
-import type { GoalRecord } from "../goal/index.ts";
 import { sortTasks, type TaskRecord, type TaskState } from "./index.ts";
 
-/** Non-capturing goal and task panel; its owner controls opening and dismissal. */
+/** Non-capturing task panel; its owner controls opening and dismissal. */
 export class TodoPanel implements Component {
 	private readonly ui: TUI;
 	private readonly getState: () => TaskState;
-	private readonly getGoal: (() => GoalRecord | null) | undefined;
 	private readonly close: () => void;
 	private readonly select: (task: TaskRecord) => void;
 	private readonly more: () => void;
@@ -36,11 +34,9 @@ export class TodoPanel implements Component {
 		close: () => void,
 		select: (task: TaskRecord) => void,
 		more: () => void,
-		getGoal?: () => GoalRecord | null,
 	) {
 		this.ui = ui;
 		this.getState = getState;
-		this.getGoal = getGoal;
 		this.close = close;
 		this.select = select;
 		this.more = more;
@@ -62,32 +58,9 @@ export class TodoPanel implements Component {
 		);
 		const close = this.hovered === "close" ? highlightHover("[x]") : "[x]";
 		const header = `╭ ${theme.fg("accent", theme.bold(title))}${" ".repeat(Math.max(0, width - visibleWidth(title) - 7))}${close} ╮`;
-		const goal = this.getGoal?.();
-		const objective = goal?.objective.replace(/\s+/g, " ");
-		// In short terminals, keep goal context and a task entrance within the shared floating area.
-		const compactGoal = goal && tasks.length > 0 && height < 3;
-		const goalLines = goal
-			? [
-					theme.fg(
-						goal.phase === "complete"
-							? "success"
-							: goal.phase === "blocked"
-								? "error"
-								: goal.phase === "paused"
-									? "warning"
-									: "accent",
-						truncateToWidth(
-							`Goal · ${goal.phase} · ${goal.roundsStarted}/${goal.maxGoalRounds} rounds${compactGoal ? ` · ${height === 1 ? "view tasks · " : ""}${objective}` : ""}`,
-							inner,
-							"…",
-						),
-					),
-					...(compactGoal ? [] : [theme.fg("muted", truncateToWidth(objective ?? "", inner, "…"))]),
-				].slice(0, height)
-			: [];
-		const showMore = hidden > 0 && height > goalLines.length;
-		const capacity = height - goalLines.length - (showMore ? 1 : 0);
-		if (tasks.length && capacity === 0 && !showMore) this.moreRow = goalLines.length ? 1 : 0;
+		const showMore = hidden > 0 && height > 0;
+		const capacity = height - (showMore ? 1 : 0);
+		if (tasks.length && capacity === 0 && !showMore) this.moreRow = 0;
 		const body: string[] = [];
 		const positions: typeof this.positions = [];
 		if (!tasks.length) body.push(theme.fg("muted", hidden ? `${hidden} completed hidden` : "No tasks"));
@@ -101,16 +74,16 @@ export class TodoPanel implements Component {
 		this.offset = Math.min(this.offset, Math.max(0, body.length - capacity));
 		this.positions = positions.map((position) => ({
 			...position,
-			from: Math.max(0, position.from - this.offset) + goalLines.length + 1,
-			to: Math.max(0, position.to - this.offset) + goalLines.length + 1,
+			from: Math.max(0, position.from - this.offset) + 1,
+			to: Math.max(0, position.to - this.offset) + 1,
 		}));
-		const visible = [...goalLines, ...body.slice(this.offset, this.offset + capacity)];
+		const visible = body.slice(this.offset, this.offset + capacity);
 		this.bodyHeight = visible.length;
 		const lines = [this.moreRow === 0 && this.hovered === "more" ? highlightHover(header) : header];
 		for (const [index, line] of visible.entries()) {
 			const row = `│ ${line}${" ".repeat(Math.max(0, inner - visibleWidth(line)))} │`;
 			const task = this.positions.find((position) => index + 1 >= position.from && index + 1 < position.to)?.task;
-			const hovered = (task && task.id === this.hovered) || (index + 1 === this.moreRow && this.hovered === "more");
+			const hovered = task !== undefined && task.id === this.hovered;
 			lines.push(hovered ? highlightHover(row) : row);
 		}
 		if (showMore) {

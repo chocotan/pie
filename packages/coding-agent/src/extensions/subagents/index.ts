@@ -23,6 +23,7 @@ import { raceWithAbortSignal } from "../../utils/abort.ts";
 import { readTaskState, TASK_RUN_EVENT } from "../tasks/index.ts";
 import { clearWorkPanel, showWorkPanel, updateWorkPanel } from "../work-panel.ts";
 import { monitorWorkProgress } from "../work-progress.ts";
+import { runAgyAcp } from "./agy-acp.ts";
 import { discoverAgentDefinitions } from "./definitions.ts";
 import { renderSubagentCall, renderSubagentCompletion } from "./renderers.ts";
 import { SubagentDetailView } from "./view.ts";
@@ -42,6 +43,7 @@ const recordSchema = Type.Object({
 	startedAt: Type.Number(),
 	finishedAt: Type.Optional(Type.Number()),
 	sessionFile: Type.Optional(Type.String()),
+	acpSessionId: Type.Optional(Type.String()),
 	taskId: Type.Optional(Type.String()),
 	output: Type.String(),
 	stopReason: Type.Optional(Type.String()),
@@ -85,7 +87,7 @@ const agentParams = Type.Object({
 	description: Type.Optional(Type.String({ maxLength: 400 })),
 	subagent_type: Type.Optional(Type.String({ default: "worker" })),
 	model: Type.Optional(
-		Type.String({ description: "provider/model, or an unambiguous model ID; inherits the parent by default" }),
+		Type.String({ description: "provider/model or unambiguous model ID; agy uses its own model IDs and default" }),
 	),
 	thinking: Type.Optional(StringEnum(["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const)),
 	max_turns: Type.Optional(
@@ -94,7 +96,7 @@ const agentParams = Type.Object({
 			maximum: 1000,
 			default: DEFAULT_MAX_TURNS,
 			description:
-				"Maximum turns before the subagent is asked to wrap up; ten more turns are allowed before it is stopped",
+				"Maximum native-agent turns before wrap-up; ten more are allowed before stopping. Unsupported for agy ACP.",
 		}),
 	),
 	timeout_seconds: subagentTimeout,
@@ -116,6 +118,7 @@ function assertDelegatableTask(ctx: ExtensionToolContext, taskId: string): void 
 	if (blocked.length) throw new Error(`Task ${taskId} is blocked by ${blocked.join(", ")}`);
 }
 interface Run {
+	backend: "native" | "agy-acp";
 	record: SubagentRecord;
 	controller: AbortController;
 	stall: AbortController;
@@ -235,7 +238,12 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			}
 		};
 		const selectAgent = async (record: SubagentRecord, ctx: ExtensionContext) => {
-			const action = await ctx.ui.select(record.description, ["View result", "Stop", "Send steering"]);
+			const action = await ctx.ui.select(
+				record.description,
+				runs.get(record.id)?.backend === "agy-acp"
+					? ["View result", "Stop"]
+					: ["View result", "Stop", "Send steering"],
+			);
 			if (action === "View result") await showDetail(record, ctx);
 			if (action === "Stop") await stop(record.id);
 			if (action === "Send steering") {
@@ -391,13 +399,23 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			);
 			if (!definition) throw new Error(`Unknown or untrusted agent: ${args.subagent_type}`);
 			const modelName = args.model ?? definition.model;
-			const matches = modelName
-				? ctx.modelRegistry
-						.getAll()
-						.filter((model) => model.id === modelName || `${model.provider}/${model.id}` === modelName)
-				: [];
-			const model = modelName ? (matches.length === 1 ? matches[0] : undefined) : ctx.model;
-			if (!model) throw new Error(`Unknown or ambiguous model: ${modelName ?? "parent model"}`);
+			const backend = (() => {
+				if (definition.backend === "agy-acp") {
+					if (args.max_turns !== undefined)
+						throw new Error("agy ACP does not support max_turns; use timeout_seconds");
+					if (previous && !previous.acpSessionId) throw new Error("Resume requires a saved agy ACP session");
+					return { kind: "agy-acp" as const, model: modelName };
+				}
+				if (previous?.acpSessionId) throw new Error("Cannot resume an agy ACP session with a native subagent");
+				const matches = modelName
+					? ctx.modelRegistry
+							.getAll()
+							.filter((model) => model.id === modelName || `${model.provider}/${model.id}` === modelName)
+					: [];
+				const model = modelName ? (matches.length === 1 ? matches[0] : undefined) : ctx.model;
+				if (!model) throw new Error(`Unknown or ambiguous model: ${modelName ?? "parent model"}`);
+				return { kind: "native" as const, model };
+			})();
 			const allowed = new Set(definition.tools ?? codingToolNames);
 			if ([...allowed].some((name) => !codingToolNames.has(name)))
 				throw new Error("Subagent tools must be parent-provided coding tools; orchestration tools are excluded");
@@ -413,19 +431,25 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 						return { ...outcome.result, isError: outcome.isError };
 					},
 				}));
-			const thinking = args.thinking ?? definition.thinking ?? ctx.thinkingLevel ?? "off";
+			const thinking =
+				args.thinking ??
+				definition.thinking ??
+				(backend.kind === "native" ? (ctx.thinkingLevel ?? "off") : undefined);
 			const record: SubagentRecord = {
 				id: randomUUID(),
 				agent: definition.name,
 				description: args.description ?? definition.description,
 				prompt: args.prompt,
 				status: "queued",
-				turns: 0,
-				maxTurns: args.max_turns ?? DEFAULT_MAX_TURNS,
+				turns: backend.kind === "native" ? 0 : undefined,
+				maxTurns: backend.kind === "native" ? (args.max_turns ?? DEFAULT_MAX_TURNS) : undefined,
 				startedAt: Date.now(),
 				output: "",
-				model: `${model.provider}/${model.id}`,
-				thinking,
+				model:
+					backend.kind === "native"
+						? `${backend.model.provider}/${backend.model.id}`
+						: `agy/${modelName ?? "default"}`,
+				thinking: thinking ?? "default",
 				taskId,
 			};
 			const controller = new AbortController();
@@ -455,7 +479,12 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 						)
 						.join("\n\n")
 				: "";
+			// shortcut: inherited conversation is text-only and capped at 50KB; use the parent session file for full history.
+			const prompt = parentHistory
+				? `${truncateMiddle(parentHistory, 50 * 1024).content}\n\nDelegated task:\n${args.prompt}`
+				: args.prompt;
 			const run: Run = {
+				backend: backend.kind,
 				record,
 				controller,
 				stall: new AbortController(),
@@ -506,6 +535,112 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 					controller.signal.addEventListener("abort", abort, { once: true });
 					try {
 						controller.signal.throwIfAborted();
+						const manager = previous?.sessionFile
+							? SessionManager.open(previous.sessionFile)
+							: ctx.sessionManager.getSessionFile()
+								? SessionManager.create(ctx.cwd, join(agentDir, "subagents", ctx.sessionManager.getSessionId()))
+								: SessionManager.inMemory(ctx.cwd);
+						if (backend.kind === "agy-acp") {
+							const message: AssistantMessage = {
+								role: "assistant",
+								content: [],
+								api: "acp",
+								provider: "agy",
+								model: backend.model ?? "default",
+								usage: {
+									input: 0,
+									output: 0,
+									cacheRead: 0,
+									cacheWrite: 0,
+									totalTokens: 0,
+									cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+								},
+								stopReason: "pending",
+								timestamp: Date.now(),
+							};
+							record.sessionFile = manager.getSessionFile();
+							record.status = "running";
+							const messages = manager
+								.getBranch()
+								.flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+							const user = {
+								role: "user" as const,
+								content: `${definition.prompt}\n\n${prompt}`,
+								timestamp: Date.now(),
+							};
+							manager.appendMessage(user);
+							messages.push(user);
+							transcripts.set(record.id, messages);
+							run.streaming = message;
+							save(record);
+							refresh();
+							try {
+								const reason = await runAgyAcp({
+									cwd: ctx.cwd,
+									prompt: user.content,
+									model: backend.model,
+									thinking,
+									resume: previous?.acpSessionId,
+									signal: controller.signal,
+									onSession: (session) => {
+										record.acpSessionId = session.sessionId;
+										record.model = `agy/${session.model}`;
+										record.thinking = session.thinking;
+										message.model = session.model;
+										save(record);
+										reportProgress();
+									},
+									onUpdate: (update) => {
+										reportProgress();
+										if (update.kind === "tool") {
+											record.activeTool = ["completed", "failed"].includes(update.status ?? "")
+												? undefined
+												: (update.title ?? update.id);
+										} else {
+											const last = message.content.at(-1);
+											if (update.kind === "text") {
+												if (last?.type === "text") last.text += update.text;
+												else message.content.push({ type: "text", text: update.text });
+											} else {
+												if (last?.type === "thinking") last.thinking += update.text;
+												else message.content.push({ type: "thinking", thinking: update.text });
+											}
+										}
+										detailUI?.requestRender();
+									},
+									requestPermission: async (request) => {
+										if (!ctx.hasUI) return undefined;
+										const labels = request.options.map((option) => `${option.name} (${option.optionId})`);
+										const title = `agy: ${request.title}${request.detail ? `\n${request.detail}` : ""}`;
+										const selected = await ctx.ui.select(title, labels, {
+											signal: controller.signal,
+											blockedKind: "permission",
+										});
+										return request.options[labels.indexOf(selected ?? "")]?.optionId;
+									},
+								});
+								controller.signal.throwIfAborted();
+								if (reason !== "end_turn") throw new Error(`agy ACP stopped before completion: ${reason}`);
+								message.stopReason = "stop";
+								record.status = "completed";
+							} catch (error) {
+								message.stopReason = controller.signal.aborted ? "aborted" : "error";
+								throw error;
+							} finally {
+								manager.appendMessage(message);
+								messages.push(message);
+								run.streaming = undefined;
+								record.output = truncateMiddle(
+									message.content
+										.flatMap((part) => (part.type === "text" ? [part.text] : []))
+										.join("")
+										.trim(),
+									32 * 1024,
+								).content;
+							}
+							return;
+						}
+						const model = backend.model;
 						const settings = SettingsManager.inMemory(pi.getSettings(), {
 							projectTrusted: ctx.isProjectTrusted(),
 						});
@@ -522,11 +657,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 						});
 						await loader.reload();
 						controller.signal.throwIfAborted();
-						const manager = previous?.sessionFile
-							? SessionManager.open(previous.sessionFile)
-							: ctx.sessionManager.getSessionFile()
-								? SessionManager.create(ctx.cwd, join(agentDir, "subagents", ctx.sessionManager.getSessionId()))
-								: SessionManager.inMemory(ctx.cwd);
 						usageStart = manager.getEntryCount();
 						({ session: child } = await createAgentSession({
 							cwd: ctx.cwd,
@@ -592,10 +722,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 								}
 							}
 						});
-						// shortcut: inherited conversation is text-only and capped at 50KB; use the parent session file for full history.
-						const prompt = parentHistory
-							? `${truncateMiddle(parentHistory, 50 * 1024).content}\n\nDelegated task:\n${args.prompt}`
-							: args.prompt;
 						let failure: string | undefined;
 						let retries = 0;
 						while (true) {
@@ -683,11 +809,15 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 										usage: entry.usage,
 										note: entry.note,
 									});
-								else if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage)
+								else if (
+									(entry.type === "compaction" || entry.type === "branch_summary") &&
+									entry.usage &&
+									backend.kind === "native"
+								)
 									pi.appendUsage({
 										kind: "subagent_summary",
-										provider: model.provider,
-										model: model.id,
+										provider: backend.model.provider,
+										model: backend.model.id,
 										usage: entry.usage,
 									});
 							}
@@ -750,7 +880,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			name: "Agent",
 			label: "Delegate",
 			description:
-				"Delegate a bounded task to an isolated subagent. Defaults to background execution; completion is delivered automatically. Four runs execute at a time; excess work queues. Tools and permissions are inherited without expanding the parent loadout.",
+				"Delegate a bounded task to an isolated subagent. Defaults to background execution; completion is delivered automatically. Four runs execute at a time; excess work queues. Native agents inherit parent tools and permissions. The agy type runs agy ACP with its own tools, model IDs, and permission prompts; max_turns and steering are unavailable.",
 			promptSnippet: "Delegate bounded work to an isolated subagent",
 			parameters: agentParams,
 			renderCall: (args, theme, ctx) =>
@@ -843,6 +973,8 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			parameters: Type.Object({ agent_id: Type.String(), message: Type.String({ minLength: 1 }) }),
 			async execute(_id, args) {
 				const run = runs.get(args.agent_id);
+				if (run?.backend === "agy-acp")
+					throw new Error("agy ACP does not support steering; stop the run or resume it after completion");
 				if (!run?.child || run.record.status !== "running") throw new Error("Agent is not running");
 				await run.child.steer(args.message);
 				return output(run.record);
@@ -862,7 +994,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			name: "TaskExecute",
 			label: "Execute tasks",
 			description:
-				"Delegate pending, unblocked tasks with an agentType to subagents. Proactively delegate bounded work that benefits from parallel execution or independent review. Set agentType (such as worker, researcher, or reviewer) and include the constraints and expected result when creating the task. Avoid overlapping edits or duplicating delegated work. Verify and integrate the results. Completion updates task status; failure or stop leaves a pending task.",
+				"Delegate pending, unblocked tasks with an agentType to subagents. Proactively delegate bounded work that benefits from parallel execution or independent review. Set agentType (such as worker, researcher, reviewer, or agy) and include the constraints and expected result when creating the task. Avoid overlapping edits or duplicating delegated work. Verify and integrate the results. Completion updates task status; failure or stop leaves a pending task.",
 			promptSnippet: "Delegate ready tasks from the session ledger to subagents",
 			promptGuidelines: [
 				"When TaskExecute is available, launch ready, independent tasks together if they benefit from parallel work or independent review. Continue useful work while subagents run and verify their results before reporting completion.",
@@ -876,7 +1008,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 						minimum: 1,
 						maximum: 1000,
 						description:
-							"Maximum turns before the subagent is asked to wrap up; ten more turns are allowed before it is stopped",
+							"Maximum native-agent turns before wrap-up; ten more are allowed before stopping. Unsupported for agy ACP.",
 					}),
 				),
 				timeout_seconds: subagentTimeout,

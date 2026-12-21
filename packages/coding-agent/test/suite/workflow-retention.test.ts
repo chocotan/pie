@@ -171,7 +171,7 @@ describe("workflow list retention", () => {
 			for (let index = 0; index < 12; index++)
 				await agent.execute(
 					String(index),
-					{ prompt: "Wait for cancellation", run_in_background: true },
+					{ prompt: "Wait for cancellation", description: `Child ${index}`, run_in_background: true },
 					undefined,
 					undefined,
 					ctx,
@@ -184,8 +184,13 @@ describe("workflow list retention", () => {
 			if (text?.type !== "text") throw new Error("Missing list");
 			const runs = (JSON.parse(text.text) as { runs: SubagentRecord[] }).runs;
 			expect(runs).toHaveLength(12);
-			expect(runs.slice(0, 4).every((item) => item.status === "running")).toBe(true);
-			expect(runs.slice(4).every((item) => item.status === "queued")).toBe(true);
+			const times = runs.map((item) => item.startedAt);
+			expect(times).toEqual([...times].sort((a, b) => b - a));
+			for (let index = 0; index < 12; index++) {
+				expect(runs.find((item) => item.description === `Child ${index}`)?.status).toBe(
+					index < 4 ? "running" : "queued",
+				);
+			}
 		} finally {
 			await harness.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 			harness.cleanup();

@@ -7,6 +7,7 @@ export interface AgentDefinition {
 	name: string;
 	description: string;
 	prompt: string;
+	backend?: "agy-acp";
 	tools?: string[];
 	model?: string;
 	thinking?: string;
@@ -27,6 +28,13 @@ const builtins: AgentDefinition[] = [
 		prompt:
 			"Investigate the task without modifying files. Return concrete evidence and unknowns. Do not delegate further.",
 		tools: ["read", "bash", "grep", "find", "ls"],
+		source: "builtin",
+	},
+	{
+		name: "agy",
+		description: "Delegate a coding task to agy over ACP using its own model, tools, and permission prompts.",
+		prompt: "Complete the delegated task and verify the result. Preserve existing changes. Do not delegate further.",
+		backend: "agy-acp",
 		source: "builtin",
 	},
 	{
@@ -65,6 +73,10 @@ export function discoverAgentDefinitions(cwd: string, agentDir: string, trusted:
 				!body.trim()
 			)
 				throw new Error(`Invalid agent definition: ${path}`);
+			if (frontmatter.backend !== undefined && frontmatter.backend !== "agy-acp")
+				throw new Error(`Invalid agent backend: ${path}`);
+			if (frontmatter.backend === "agy-acp" && frontmatter.tools !== undefined)
+				throw new Error(`agy ACP uses its own tools; remove tools from ${path}`);
 			let tools: string[] | undefined;
 			if (frontmatter.tools !== undefined) {
 				const value =
@@ -87,6 +99,7 @@ export function discoverAgentDefinitions(cwd: string, agentDir: string, trusted:
 				name: frontmatter.name,
 				description: frontmatter.description,
 				prompt: body,
+				backend: frontmatter.backend === "agy-acp" ? "agy-acp" : undefined,
 				tools,
 				model: frontmatter.model,
 				thinking: typeof frontmatter.thinking === "string" ? frontmatter.thinking : undefined,

@@ -9,12 +9,12 @@
 
 ### Added
 
+- Built-in `agy` subagent type and `backend: agy-acp` profiles, connecting `agy acp` with streamed text/thinking, permission dialogs, saved sessions, task tracking, cancellation, and timeouts.
 - Searchable **Compaction model** picker in `/settings`, with a **Follow current model** choice and persistent configuration.
 - Built-in `compact-model` plugin with a `compactModel` setting for using a separate model for manual and automatic compaction, preserving the default summary behavior and falling back on failure.
 - Replaceable `retry` plugin that owns automatic retry while loaded, retrying every failed turn except context overflow, continuing output-limited responses, nudging empty ones, supporting a per-session subagent policy through a system-prompt matcher, and adding `/retry status|reset`. Adapted from pi-retry.
 - `pi.setNativeRetryEnabled()` extension action, so a plugin that owns retry can disable the built-in agent-turn scheduler without patching private methods.
 - Browser Web UI (`apps/web`): multi-workspace sessions with one agent RPC process per workspace, streaming chat, tool cards, extension dialogs, and an event-by-event trajectory ledger.
-- Added a built-in `goal` extension modeled after DeepSeek-Harness: event-sourced per-session goal state (`active`/`paused`/`blocked`/`complete`) with compare-and-set revisions, separate process-local `armed`/`disarmed` activation, human `/goal [<objective>|clear|edit <objective>|pause|resume]` command, open-turn authority-checked `get_goal`/`create_goal`/`update_goal` tools, terminal `<goal_complete>`/`<goal_blocked>` wrap-up instructions, and an automatic round driver (default 256 rounds) that waits for delegated work and disarms/pauses cleanly on errors, max-tokens, and interrupts.
 - `bg_run` accepts `taskId` and `Agent` accepts `task_id` to keep a linked task's status in step with a background job or a single delegated run. Both reject tasks that are not pending, and blocked tasks are rejected before the work starts
 - `Agent` and `TaskExecute` accept `timeout_seconds` for each subagent. The default is 1,800 seconds after leaving the queue, and `0` disables the deadline. On timeout, Pie cancels the run and reports the failure to the parent.
 - Background jobs and subagents send the parent an actionable notice after five minutes without observable progress. A notice wakes an idle parent or queues a follow-up, and the work stays active for inspection.
@@ -30,8 +30,7 @@
 - Installation, updates, release metadata and project links now use the renamed `chocotan/pie` GitHub repository.
 - Todo keeps its task status order and removes the oldest completed tasks above ten records while preserving unfinished work. The combined Background panel retains the existing subagent completion cleanup.
 - Background shell jobs and subagents share one `Background` floating panel, with `BG`/`Agent` labels, a combined five-row limit, and shared overflow and dismissal. All entries sort strictly by start time, newest first; `/jobs`, `/agents`, `bg_status`, and `list_subagents` follow the same time order.
-- Todo shows the current goal's objective, status and current/max rounds above its task list, including when there are no tasks. Goal changes, automatic rounds and restored sessions refresh the display.
-- The default model prompt asks Pie to recognize substantial multi-step goals, track their tasks and dependencies, and delegate suitable independent work. Each goal round tells the model to take clear, authorized next steps and mark the goal complete after verifying the outcome.
+- The default model prompt asks Pie to track tasks and dependencies for multi-step work and delegate suitable independent work.
 - Background shell jobs now send a notice every five minutes without output, up to four notices per job. New output restarts the countdown without resetting the notice count; the job and its completion notification are unaffected by the cap.
 - Compaction summaries now include how long they took.
 - Tool and thinking headers, user messages, and subagent rows show their time on the right edge (`HH:MM` today, `Nh ago`/`Nd ago` earlier); subagent panel rows and details pair the start time with the elapsed time.

@@ -1,6 +1,6 @@
 # Pie built-in plugins
 
-Pie ships task tracking, goals, subagents, background shell jobs, structured user questions, Ponytail and a usage dashboard as built-in plugins. The terminal provides a rounded composer and dismissible Todo and Background panels stacked at the top right. It is a fork of [Pi](https://github.com/earendil-works/pi), originally created by Mario Zechner; the original MIT license is preserved.
+Pie ships task tracking, subagents, background shell jobs, structured user questions, Ponytail and a usage dashboard as built-in plugins. The terminal provides a rounded composer and dismissible Todo and Background panels stacked at the top right. It is a fork of [Pi](https://github.com/earendil-works/pi), originally created by Mario Zechner; the original MIT license is preserved.
 
 ## Configuration directory
 
@@ -35,7 +35,6 @@ See [Providers](providers.md) for authentication, [Models](models.md) for compat
 Built-ins load by default in the CLI:
 
 - `builtin:tasks`
-- `builtin:goal`
 - `builtin:subagents`
 - `builtin:ask-user-question`
 - `builtin:ponytail`
@@ -68,17 +67,7 @@ Tasks start as `pending`; use `in_progress` during work and `completed` only onc
 
 State is stored as session custom entries and reconstructed from the active branch. Tree navigation restores the tasks belonging to that point; compaction does not erase the task state. In-memory sessions remain in memory.
 
-`/tasks` and `/todos` open the floating Todo panel in the TUI and show task details in other modes. The panel appears at the top right when tasks or a goal exist without taking keyboard focus. Its top section shows the goal objective, status and current/max rounds, including when there are no tasks. The panel stays hidden when both the task list and goal are empty; the automatic size limits below can also hide it temporarily. Lists show at most five entries, ordered as in progress, pending, then completed. When more than ten records exist, the oldest completed tasks are removed and their dependency links are cleared. Unfinished tasks are never removed automatically; overflow remains accessible with `view all` when more entries exist than the panel shows. It shows task subjects; click a task for its saved requirements or `[x]` to close. Task updates do not reopen a dismissed panel; `/tasks` reopens it.
-
-## Goals
-
-Tools: `get_goal`, `create_goal`, `update_goal`. Command: `/goal [<objective>|clear|edit <objective>|pause|resume]`. The goal lifecycle and continuation rules are modeled after DeepSeek-Harness's goal architecture. With the tasks plugin enabled, the current goal stays visible above the Todo entries and refreshes on goal mutations, admitted rounds, and restored sessions. `/tasks` reopens the panel after dismissal.
-
-A goal is one event-sourced completion objective per session branch, carrying a stable `id`, monotonically increasing compare-and-set `revision`, durable `phase` (`active`, `paused`, `blocked`, `complete`), `maxGoalRounds` (default `256`), and an optional `blockedReason` (`code` + `message`) while blocked. Process-local `activation` (`armed` or `disarmed`) is separate and never persisted: starting, resuming, reloading, or switching branches always starts `disarmed`.
-
-`create_goal` and `update_goal` (`edit`, `pause`, `resume`) require a direct human turn on the top-level session; the model cannot call `update_goal` with `resume` on a durably `paused` goal (only `/goal resume` can). `update_goal` with `complete` or `blocked` is allowed in a direct human turn or during the exact matching automatic goal round; self-reporting `blocked` during automatic rounds requires at least 3 consecutive admitted goal rounds and a non-empty `blocked_reason`. After an autonomous round reports `complete` or `blocked`, Pie injects a one-shot `<goal_complete>` or `<goal_blocked>` wrap-up instruction so the model writes a grounded closing message without calling further tools.
-
-While the goal is `active` and `armed`, each settled turn without queued input or running delegated work (queued/running subagents or background shell jobs) admits the next `<goal_round>` message until the goal completes, is paused/blocked, or reaches `maxGoalRounds` (which transitions it to `blocked` with code `round-limit`). Errors, max-token truncation (`stopReason: "length"`), and non-goal-round interrupts disarm continuation while preserving the durable phase; interrupting an automatic goal round (Escape) durably pauses it. Running `/goal pause` while busy pauses the goal and cancels the live run; `/goal <objective>` and `/goal resume` start the next round immediately when idle. State is stored as `goal/change` custom entries and admitted `pie.goal-round` messages on the active branch. Disable the plugin with `"extensions": ["-builtin:goal"]`.
+`/tasks` and `/todos` open the floating Todo panel in the TUI and show task details in other modes. The panel appears at the top right when tasks exist without taking keyboard focus. The panel stays hidden when the task list is empty; the automatic size limits below can also hide it temporarily. Lists show at most five entries, ordered as in progress, pending, then completed. When more than ten records exist, the oldest completed tasks are removed and their dependency links are cleared. Unfinished tasks are never removed automatically; overflow remains accessible with `view all` when more entries exist than the panel shows. It shows task subjects; click a task for its saved requirements or `[x]` to close. Task updates do not reopen a dismissed panel; `/tasks` reopens it.
 
 ## Subagents
 
@@ -91,7 +80,7 @@ Tools:
 - `stop_subagent`: stop queued or running work.
 - `TaskExecute`, `TaskOutput`, `TaskStop`: connect a task with an `agentType` to a delegated run.
 
-TUI and RPC sessions default to background execution and receive completion notifications. Print and JSON invocations default to foreground execution; they cannot leave a child running after their process exits. Set `run_in_background: false` explicitly to join an Agent run. Four runs execute concurrently; additional runs queue. The default turn limit is 30; at the limit the subagent is asked to wrap up and gets ten more turns to return a final answer before it is stopped. Provider failures are retried up to five times with 1, 2, 4, 8, and 16 second delays; the run is marked failed only after every retry fails. Errors, cancellation, or truncated output do not complete linked tasks.
+TUI and RPC sessions default to background execution and receive completion notifications. Print and JSON invocations default to foreground execution; they cannot leave a child running after their process exits. Set `run_in_background: false` explicitly to join an Agent run. Four runs execute concurrently; additional runs queue. For native agents, the default turn limit is 30; at the limit the subagent is asked to wrap up and gets ten more turns to return a final answer before it is stopped. Native-agent provider failures are retried up to five times with 1, 2, 4, 8, and 16 second delays; the run is marked failed only after every retry fails. Errors, cancellation, or truncated output do not complete linked tasks.
 
 `Agent` and `TaskExecute` accept `timeout_seconds`, with a default of 1,800 seconds per subagent. The clock starts when the subagent leaves the queue and includes tool execution and provider retries. Set `timeout_seconds: 0` for unlimited runtime. On timeout Pie cancels the run, returns its latest available text with the timeout error, and returns a linked task to `pending`. Background runs send their usual completion notification to the parent.
 
@@ -99,17 +88,17 @@ After five minutes without model output or tool progress, Pie sends the parent a
 
 Blocking `get_subagent_result` and `TaskOutput` calls also return the current state when the subagent reports inactivity. `TaskOutput` has its own wait timeout in milliseconds. It defaults to 30,000 and accepts up to 600,000. `block: false` or `timeout: 0` returns current state immediately.
 
-Each subagent uses its own `AgentSession`, inherits the parent's selected model and reasoning level, and can only use parent-provided coding tools. Child tool execution goes through the parent's tool hooks, preserving tool restrictions and sandbox replacements. This is a tool and context boundary, not an operating-system sandbox. Researcher/reviewer instructions prohibit edits, but shell access itself is not an enforced read-only filesystem boundary.
+Each native subagent (`worker`, `researcher`, or `reviewer`) uses its own `AgentSession`, inherits the parent's selected model and reasoning level, and can only use parent-provided coding tools. Child tool execution goes through the parent's tool hooks, preserving tool restrictions and sandbox replacements. This is a tool and context boundary, not an operating-system sandbox. Researcher/reviewer instructions prohibit edits, but shell access itself is not an enforced read-only filesystem boundary.
 
 Runs are session-owned. Quit, reload, session replacement, and tree navigation stop active work; unfinished restored runs are marked interrupted. Saved child sessions can be continued with `Agent.resume`; in-memory runs cannot be resumed after disposal. Results stored in parent records are bounded to 32KiB; saved child sessions retain the complete transcript. `inherit_context` passes at most 50KiB of text history and omits image attachments.
 
-Provider-reported child usage is recorded through `pi.appendUsage()` once. Reading the result again does not add usage.
+Provider-reported native child usage is recorded through `pi.appendUsage()` once. Reading the result again does not add usage.
 
 The `Agent` tool row shows its invocation description rather than listing prompt, model, and execution options. Result queries use the saved run's description; expand either row to inspect all parameters. Subagents and shell jobs share one `Background` panel below Todo. Each row has an `Agent` or `BG` label, a description, status icon, start time and elapsed time; agent rows also show current/max turns. All entries sort by start time, newest first, regardless of status or type. Empty lists stay hidden; the panel has one close button, and either `/agents` or `/jobs` reopens it. Tool calls stay on separate rows. Click an agent row to open its own conversation, including instructions, Thinking, tool calls, and answers; close or press Escape to return to the parent. The combined list shows at most five rows, with a `view all` entrance for the remaining entries; smaller terminals show fewer. The overflow list preserves agent result, stop and steering actions. `/agents` and `list_subagents` also sort all agents by start time, newest first. Above ten subagent records, the oldest successful completions are removed from the active list. Running, queued and unsuccessful runs are preserved. Cleanup is saved on the session branch; it does not delete child-session files or change recorded usage. `/agents` retains result, stop, and steering actions.
 
 ### Agent definitions
 
-Built-in profiles: `worker`, `researcher`, `reviewer`.
+Built-in profiles: `worker`, `researcher`, `reviewer`, `agy`.
 
 User definitions: `~/.pie/agents/*.md`. Trusted project definitions: `.pie/agents/*.md`. Project definitions override user and built-in names only in a trusted project.
 
@@ -126,6 +115,40 @@ Return actionable findings with file references.
 ```
 
 `model` and `thinking` are optional. Tools are coding-tool names; the parent loadout remains the upper bound. An empty tools list creates a text-only agent. Orchestration tools are excluded to prevent recursive delegation.
+
+### agy ACP subagents
+
+Install `agy` on `PATH` and sign in with `agy login`. Use the built-in `agy` type to launch `agy acp` over stdio:
+
+```json
+{
+  "subagent_type": "agy",
+  "prompt": "Inspect the failing build and report the cause",
+  "run_in_background": false,
+  "timeout_seconds": 300
+}
+```
+
+Tasks can use `agentType: "agy"` with `TaskExecute`. Queuing, background completion, inactivity notices, result queries, explicit stops, session shutdown, and timeouts follow the same lifecycle as native agents. Text and thinking stream into the child detail view; the Background panel shows tool activity. Pie saves text and thinking in a child transcript, bounds the returned answer to 32KiB, and retains the ACP session ID for `Agent.resume` when the parent session is persistent.
+
+agy uses its own authenticated account, default model, reasoning level, and tools. Optional `model` is an agy model ID from `agy models`, independent of Pie's catalog. Optional `thinking` selects agy's advertised `thought_level`; unsupported values return an error. Omit these fields to use agy's current defaults. Pie does not send its system prompt or expose its tools as MCP servers to agy; `inherit_context` passes the same bounded text history as native delegation.
+
+agy tool permission requests use Pie's TUI/RPC selection dialogs. Closing the dialog, cancelling the run, or running without a UI rejects the request. The bridge does not enable automatic approval. agy's own local tools do not run through Pie's tool hooks, tool restrictions, or sandbox replacements; disabling ACP client filesystem and terminal capabilities does not restrict those tools.
+
+ACP does not expose agy's internal model-turn count or tool-boundary steering. `max_turns` and `steer_subagent` return explicit unsupported errors for agy; use `timeout_seconds`, stop, and resume instead. agy owns provider retries. Pie does not add token/cost usage for these runs because this bridge does not receive provider usage.
+
+Custom agy profiles use `backend: agy-acp` in the same trusted definition locations:
+
+```markdown
+---
+name: agy-reviewer
+description: Review a change through agy ACP
+backend: agy-acp
+---
+Review the delegated change without editing files. Return verified findings.
+```
+
+Optional `model` and `thinking` select agy settings. `tools` is rejected for ACP profiles because agy controls its own tool set.
 
 ## Ask user
 
@@ -237,7 +260,7 @@ The implementation is adapted from [pi-usage](https://github.com/chocotan/pi-usa
 ## Terminal behavior
 
 - The conversation uses the full terminal width. There is no application sidebar.
-- Todo (including the current goal) and Background (subagents and shell jobs) are non-capturing floating panels at the top right, in that order. They hide when empty. Their entire stacked region also hides automatically when its rendered width exceeds 60% of the terminal width or its full height, including panel spacing, exceeds 50% of the terminal height. It reappears when there is enough room again; this does not reopen panels closed manually. Detail overlays and other dialogs keep their existing sizing. After closing a panel with `[x]`, reopen Todo with `/tasks` and Background with either `/agents` or `/jobs`. `/agents` and `/jobs` also open a selection list; press Escape to dismiss the list and leave the panel visible.
+- Todo and Background (subagents and shell jobs) are non-capturing floating panels at the top right, in that order. They hide when empty. Their entire stacked region also hides automatically when its rendered width exceeds 60% of the terminal width or its full height, including panel spacing, exceeds 50% of the terminal height. It reappears when there is enough room again; this does not reopen panels closed manually. Detail overlays and other dialogs keep their existing sizing. After closing a panel with `[x]`, reopen Todo with `/tasks` and Background with either `/agents` or `/jobs`. `/agents` and `/jobs` also open a selection list; press Escape to dismiss the list and leave the panel visible.
 - Rounded input borders show current run status/time on the left.
 - Token and context statistics use the original Pi footer, including input/output, cache reads/writes, cache hit rate, cost, and right-aligned model/thinking. Directories outside Git repositories have no branch placeholder.
 - Thinking stays collapsed while it streams and after it ends, showing a one-line preview of its latest content on the header. Clicking the header or the expanded body toggles it; the subagent detail view still expands live thinking. Explicit manual and global visibility choices are respected.
