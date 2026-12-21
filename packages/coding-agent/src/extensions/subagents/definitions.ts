@@ -14,7 +14,16 @@ export interface AgentDefinition {
 	source: "builtin" | "user" | "project";
 }
 
+export const verifierTools = ["read", "grep", "find", "ls"];
 const builtins: AgentDefinition[] = [
+	{
+		name: "verifier",
+		description: "Cross-check evidence with read-only file tools. No shell, edits, or delegation.",
+		prompt:
+			"Check the supplied evidence independently. Report reproducible failures to the author; do not modify files or claim tests you did not run.",
+		tools: verifierTools,
+		source: "builtin",
+	},
 	{
 		name: "worker",
 		description: "Implement a bounded coding task and verify it.",

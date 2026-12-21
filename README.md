@@ -6,6 +6,7 @@ Its product version is independent of upstream SDK package versions. This fork l
 
 ## What Pie adds
 
+- **[Swarm](packages/coding-agent/docs/pie.md#swarm):** `/swarm investigate <problem>` coordinates named agents on a local board. Use `/swarm board` to inspect handoffs and replay the graph, `/swarm budget` to check limits and `/swarm stop` to stop the group without deleting its workspaces.
 - **Replaceable built-in plugins:** Todo tools, isolated subagents, background shell jobs, `ask_user_question`, Ponytail, usage and catch-all retry load by default. Disable or replace each plugin independently through the extension loader.
 - **Single-pane terminal UI:** the conversation uses the terminal width, with a rounded composer and dismissible Todo, Subagents and background-job panels floating at the top right. Empty panels stay hidden, and the panels do not take keyboard focus.
 - **Purpose-based tool titles:** coding tools and delegated runs show a short description of their purpose. Expand a row to inspect its full arguments and output.
@@ -87,6 +88,7 @@ Global configuration and runtime data live directly under `~/.pie`, with no `age
   agents/
   sessions/
   subagents/
+  swarm/
 ```
 
 Project resources live in `<project>/.pie`. Override the global directory with `PIE_CODING_AGENT_DIR`, or session storage with `PIE_CODING_AGENT_SESSION_DIR`.

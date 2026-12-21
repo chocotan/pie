@@ -9,6 +9,9 @@
 
 ### Added
 
+- Native subagents can send a progress report or question to the main session with `send_parent_message` before finishing.
+- `/swarm <objective>` coordinates named native agents with channel-aware handoffs, saved sessions, read-only verification, model changes, forks, dependent tasks and optional Git worktrees or independent clones. Waiting releases execution slots without model polling.
+- Swarm adds wake and token budgets, broadcast cooldowns, deterministic stall checks, explicit recovery and group stop. The TUI shows Overview, Board, Members and Graph with post links and timeline replay.
 - Built-in `agy` subagent type and `backend: agy-acp` profiles, connecting `agy acp` with streamed text/thinking, permission dialogs, saved sessions, task tracking, cancellation, and timeouts.
 - Session-owned cron notifications with descriptions, `schedule_create`/`schedule_delete` tools, durable schedules, and injected follow-up messages that trigger a turn when idle. Cron work appears as `Cron` rows in the shared Background panel.
 - Searchable **Compaction model** picker in `/settings`, with a **Follow current model** choice and persistent configuration.

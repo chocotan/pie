@@ -1,0 +1,235 @@
+import {
+	getKeybindings,
+	setKeybindings,
+	stripTerminalSequences,
+	type TUI,
+	type TuiMouseEvent,
+	visibleWidth,
+} from "@earendil-works/pi-tui";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { KeybindingsManager } from "../src/core/keybindings.ts";
+import type { SwarmPost } from "../src/extensions/subagents/swarm-board.ts";
+import { type SwarmSnapshot, type SwarmTab, SwarmView } from "../src/extensions/subagents/swarm-view.ts";
+import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+
+const previousKeys = getKeybindings();
+const post = (seq: number, text: string, agent = "worker"): SwarmPost => ({
+	seq,
+	agent,
+	text,
+	time: "2026-01-01T00:00:00Z",
+});
+
+function setup(initial?: SwarmTab, rows = 25) {
+	const snapshot: SwarmSnapshot = {
+		objective: "Check parser",
+		budget: "3/5 turns",
+		posts: [
+			{ ...post(1, "prepare", "lead"), kind: "brief" },
+			{ ...post(3, "created channel", "lead"), kind: "control", channel: "dev" },
+			{ ...post(5, "earlier evidence"), channel: "dev" },
+			post(9, "参见 #5, final report"),
+		],
+		members: [
+			{
+				name: "worker",
+				role: "worker",
+				last_read_seq: 3,
+				last_post_seq: 9,
+				last_nudged_seq: 1,
+				last_park_blocked_seq: 0,
+				mentions_only: true,
+				killed: false,
+				model: "faux/local",
+				activeTool: "read",
+				status: "running",
+				description: "Review parser",
+				workspace: "src/parser",
+				taskId: "t-2",
+			},
+		],
+		targets: (item) => (item.seq === 9 ? ["reviewer", "lead"] : ["lead", "lead"]),
+	};
+	const done = vi.fn();
+	const requestRender = vi.fn();
+	const terminal = { rows };
+	const view = new SwarmView({ terminal, requestRender } as unknown as TUI, () => snapshot, done, initial);
+	const screen = () => view.render(100).map(stripTerminalSequences);
+	const text = () => screen().join("\n");
+	const mouse = (label: string, type: TuiMouseEvent["type"] = "click", wheelDelta?: number) => {
+		const lines = screen();
+		const y = lines.findIndex((line) => line.includes(label));
+		expect(y).toBeGreaterThanOrEqual(0);
+		const x = visibleWidth(lines[y].slice(0, lines[y].indexOf(label)));
+		return view.handleMouse({
+			type,
+			button: type === "move" || type === "wheel" ? "none" : "left",
+			x,
+			y,
+			screenX: x,
+			screenY: y,
+			width: 100,
+			height: rows,
+			shift: false,
+			alt: false,
+			ctrl: false,
+			wheelDelta,
+		});
+	};
+	return { view, text, snapshot, done, requestRender, mouse, terminal };
+}
+
+describe("SwarmView", () => {
+	beforeEach(() => {
+		initTheme("dark");
+		setKeybindings(new KeybindingsManager());
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		setKeybindings(previousKeys);
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+	});
+
+	it("renders the live snapshot, follows remapped bindings and stops refreshing on close", () => {
+		setKeybindings(
+			new KeybindingsManager({ "tui.input.tab": "n", "tui.select.cancel": "ctrl+q", "tui.editor.cursorLeft": "p" }),
+		);
+		const { view, text, requestRender, done } = setup();
+		vi.advanceTimersByTime(1000);
+		expect(requestRender).toHaveBeenCalledOnce();
+		expect(text()).toContain("[Overview]");
+		expect(text()).toContain("Check parser");
+		expect(text()).toContain("3/5 turns");
+		expect(text()).toContain("ctrl+q close");
+		view.handleInput("n");
+		expect(text()).toContain("[Board]");
+		expect(text()).toContain("dev · control");
+		view.handleInput("n");
+		for (const field of [
+			"[Members]",
+			"running",
+			"read #3",
+			"posted #9",
+			"faux/local",
+			"src/parser",
+			"t-2",
+			"Review parser",
+		]) {
+			expect(text()).toContain(field);
+		}
+		view.handleInput("p");
+		expect(text()).toContain("Replay #5");
+		expect(text()).not.toContain("running");
+		view.handleInput("\x11");
+		expect(done).toHaveBeenCalledOnce();
+		expect(vi.getTimerCount()).toBe(0);
+		view.dispose();
+	});
+
+	it("uses routed handoffs once per post, skips control and brief entries and replays a stable prefix across tabs", () => {
+		const { view, text, snapshot } = setup("graph");
+		const live = text();
+		expect(live).toContain("@worker → @lead ×2  #5 #9");
+		expect(live).not.toContain("@lead →");
+		expect(live.indexOf("→ @lead")).toBeLessThan(live.indexOf("→ @reviewer"));
+		view.handleInput("\x1b[D");
+		const replay = text();
+		expect(replay).toContain("Replay #5");
+		expect(replay).toContain("@worker → @lead ×1  #5");
+		expect(replay).not.toContain("reviewer");
+		snapshot.posts = [...snapshot.posts, post(12, "incoming")];
+		vi.advanceTimersByTime(2000);
+		expect(text()).toBe(replay);
+		view.handleInput("\t");
+		expect(text()).not.toContain("3/5 turns");
+		view.handleInput("\t");
+		expect(text()).not.toContain("final report");
+		view.handleInput("\x1b[D");
+		expect(text()).toContain("Replay #3");
+		expect(text()).not.toContain("earlier evidence");
+		view.handleInput("\x1b[C");
+		expect(text()).toContain("earlier evidence");
+		view.handleInput("\x1b[F");
+		expect(text()).toContain("Live #12");
+		expect(text()).toContain("incoming");
+		view.dispose();
+	});
+
+	it("jumps to wrapped posts by actual sequence, handles missing floors and resumes following only at the end", () => {
+		const { view, text, snapshot, mouse } = setup("board", 12);
+		snapshot.posts = Array.from({ length: 30 }, (_, i) => post(2 * i + 1, `item-${i}: ${"界".repeat(80)}`));
+		expect(text()).toContain("item-29:");
+		for (const key of ["#", "1", "3", "\r"]) view.handleInput(key);
+		expect(text()).toContain("› #13 @worker");
+		expect(text()).toContain("item-6:");
+		view.handleInput("#14");
+		view.handleInput("\r");
+		expect(text()).toContain("Post #14 not found");
+		expect(text()).toContain("item-6:");
+		expect(mouse("item-6:", "wheel", 5)?.handled).toBe(true);
+		expect(text()).toContain("item-7:");
+		view.handleInput("\x1b[5~");
+		expect(text()).toContain("item-6:");
+		snapshot.posts = [...snapshot.posts, post(61, "new tail")];
+		expect(text()).not.toContain("new tail");
+		view.handleInput("\x1b[F");
+		expect(text()).toContain("new tail");
+		view.dispose();
+	});
+
+	it("uses terminal columns for mouse targets and jumps from references in board and graph", () => {
+		const { mouse, text, done } = setup();
+		expect(mouse("Board", "move")?.render).toBe(true);
+		expect(mouse("Board", "press")?.handled).toBe(true);
+		expect(mouse("Board")?.handled).toBe(true);
+		expect(mouse("#5, final")?.handled).toBe(true);
+		expect(text()).toContain("› #5 @worker");
+		mouse("Graph");
+		mouse("#5 #9");
+		expect(text()).toContain("[Board]");
+		mouse("[‹]");
+		expect(text()).toContain("Replay #3");
+		mouse("[Live]");
+		expect(text()).toContain("Live #9");
+		mouse("[x]");
+		expect(done).toHaveBeenCalledOnce();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("renders untrusted content literally without terminal actions or resource loading", () => {
+		const fetch = vi.fn();
+		vi.stubGlobal("fetch", fetch);
+		const { view, text, snapshot } = setup("board");
+		const payload = "![pic](https://example.invalid/x)\n$(echo unsafe)\x1b]52;c;abc\x07\x1b[2J\x9b31m\r";
+		snapshot.posts = [post(1, payload, "bad\x1b]8;;https://example.invalid\x07")];
+		expect(text()).toContain("![pic](https://example.invalid/x)");
+		expect(text()).toContain("$(echo unsafe)");
+		expect(view.render(100).join("\n")).not.toMatch(/\x1b\]|\x1b\[2J|\x9b|\r|\x07/);
+		expect(fetch).not.toHaveBeenCalled();
+		view.dispose();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("bounds every tab on resize and lets escape cancel input then dismiss an empty board", () => {
+		const { view, text, snapshot, terminal, done } = setup();
+		for (let i = 0; i < 4; i++) {
+			for (const width of [1, 2, 8, 22, 40, 100]) {
+				terminal.rows = width < 8 ? 3 : 20;
+				const lines = view.render(width);
+				expect(lines).toHaveLength(terminal.rows);
+				expect(lines.every((line) => visibleWidth(line) <= width)).toBe(true);
+			}
+			view.handleInput("\t");
+		}
+		snapshot.posts = [];
+		view.handleInput("\t");
+		view.invalidate();
+		expect(text()).toContain("No posts yet");
+		view.handleInput("#");
+		view.handleInput("\x1b");
+		expect(done).not.toHaveBeenCalled();
+		view.handleInput("\x1b");
+		expect(done).toHaveBeenCalledOnce();
+	});
+});

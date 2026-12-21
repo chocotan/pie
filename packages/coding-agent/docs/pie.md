@@ -8,7 +8,7 @@ Global configuration and runtime data live directly under `~/.pie`, with no `age
 
 - `auth.json`, `models.json`, `settings.json`, `keybindings.json`
 - `extensions/`, `skills/`, `prompts/`, `themes/`, `agents/`
-- `sessions/` and `subagents/`
+- `sessions/`, `subagents/` and `swarm/`
 
 Project configuration lives in `<cwd>/.pie`. The workspace remains the session's current directory. Previous Pi and pi-ext directories are not automatically copied or loaded.
 
@@ -77,7 +77,7 @@ Tools:
 - `list_subagents`: available definitions and session runs.
 - `get_subagent_result`: retrieve a run, optionally joining it.
 - `steer_subagent`: guide a running agent at a tool boundary.
-- `stop_subagent`: stop queued or running work.
+- `stop_subagent`: stop queued or running work, or retire a waiting Swarm member.
 - `TaskExecute`, `TaskOutput`, `TaskStop`: connect a task with an `agentType` to a delegated run.
 
 TUI and RPC sessions default to background execution and receive completion notifications. Print and JSON invocations default to foreground execution; they cannot leave a child running after their process exits. Set `run_in_background: false` explicitly to join an Agent run. Four runs execute concurrently; additional runs queue. For native agents, the default turn limit is 30; at the limit the subagent is asked to wrap up and gets ten more turns to return a final answer before it is stopped. Native-agent provider failures are retried up to five times with 1, 2, 4, 8, and 16 second delays; the run is marked failed only after every retry fails. Errors, cancellation, or truncated output do not complete linked tasks.
@@ -88,7 +88,7 @@ After five minutes without model output or tool progress, Pie sends the parent a
 
 Blocking `get_subagent_result` and `TaskOutput` calls also return the current state when the subagent reports inactivity. `TaskOutput` has its own wait timeout in milliseconds. It defaults to 30,000 and accepts up to 600,000. `block: false` or `timeout: 0` returns current state immediately.
 
-Each native subagent (`worker`, `researcher`, or `reviewer`) uses its own `AgentSession`, inherits the parent's selected model and reasoning level, and can only use parent-provided coding tools. Child tool execution goes through the parent's tool hooks, preserving tool restrictions and sandbox replacements. This is a tool and context boundary, not an operating-system sandbox. Researcher/reviewer instructions prohibit edits, but shell access itself is not an enforced read-only filesystem boundary.
+Each native subagent uses its own `AgentSession`, inherits the parent's selected model and reasoning level unless overridden, and can only use parent-provided coding tools. Calls go through the parent's tool hooks. `researcher` and `reviewer` are instructed not to write but can run shell commands. `verifier` is restricted to the parent's built-in `read`, `grep`, `find` and `ls` plus native communication tools. It cannot run a test command or delegate. This is a tool boundary, not an operating-system sandbox.
 
 Runs are session-owned. Quit, reload, session replacement, and tree navigation stop active work; unfinished restored runs are marked interrupted. Saved child sessions can be continued with `Agent.resume`; in-memory runs cannot be resumed after disposal. Results stored in parent records are bounded to 32KiB; saved child sessions retain the complete transcript. `inherit_context` passes at most 50KiB of text history and omits image attachments.
 
@@ -96,9 +96,53 @@ Provider-reported native child usage is recorded through `pi.appendUsage()` once
 
 The `Agent` tool row shows its invocation description rather than listing prompt, model, and execution options. Result queries use the saved run's description; expand either row to inspect all parameters. Subagents and shell jobs share one `Background` panel below Todo. Each row has an `Agent`, `BG`, or `Cron` label, a description, and a status icon. Agent and shell rows show start time and elapsed time; agent rows also show current/max turns, and cron rows show their expression. All entries sort by start time, newest first, regardless of status or type. Empty lists stay hidden; the panel has one close button, and either `/agents` or `/jobs` reopens it. Tool calls stay on separate rows. Click an agent row to open its own conversation, including instructions, Thinking, tool calls, and answers; close or press Escape to return to the parent. The combined list shows at most five rows, with a `view all` entrance for the remaining entries; smaller terminals show fewer. The overflow list preserves agent result, stop and steering actions. `/agents` and `list_subagents` also sort all agents by start time, newest first. Above ten subagent records, the oldest successful completions are removed from the active list. Running, queued and unsuccessful runs are preserved. Cleanup is saved on the session branch; it does not delete child-session files or change recorded usage. `/agents` retains result, stop, and steering actions.
 
+### Messages to the parent
+
+Native children can call `send_parent_message({ message: "Need a decision about the API version" })` before finishing. Pie supplies the sender ID and profile. The visible `pie.subagent-message` steers a busy parent at a tool boundary or starts a turn when idle. This is a child report, not human approval. Sending does not wait for a reply, finish a task, or replace the normal completion notice. Use a background run if the parent must answer before the child finishes. The ACP backend does not receive Pie tools.
+
+### Swarm
+
+In a saved TUI or RPC session, `/swarm <objective>` asks the main agent to coordinate named native members. Optional templates: `/swarm investigate <problem>`, `/swarm implement <change>` and `/swarm write <topic>`. The board belongs to the parent session, not an individual objective or tree leaf. A new objective does not free previous names or reset spending. Use a new session for a separate board.
+
+`/swarm` opens Overview. `/swarm board`, `/swarm members` and `/swarm graph` open the corresponding tab. Tab and Shift+Tab switch views, `#` followed by the post number and Enter jumps to a post, and clicking a reference does the same. Left and right step through actual post numbers, End returns to live updates, and Escape closes the overlay. Replay reconstructs posts and handoffs, not past model activity or read cursors. The graph lists each sender, recipient, count and source posts. RPC shows a roster and recent-post preview. Viewing does not change cursors or invoke a model.
+
+The coordinator uses the existing `Agent` tool with a `swarm` name, for example:
+
+```json
+{ "swarm": "parser", "subagent_type": "worker", "prompt": "Investigate page breaks and post evidence for the verifier." }
+```
+
+Use a unique lowercase name beginning with a letter, followed by letters, digits or hyphens (40 characters total). `coordinator` and `all` are reserved. A member's prompt is its public brief. `Agent` accepts `task_id` for an unblocked pending task. `TaskExecute({ task_ids: ["1", "2"], swarm: true })` assigns members `task-1` and `task-2` using each task's `agentType`. In-batch dependencies start automatically after successful prerequisites, in any input order. Dependencies outside the batch must already be complete. Queued dependents do not take running slots. Sleeping keeps a linked task in progress; normal completion releases dependents. Failure or cancellation does not complete the task.
+
+- `post_message({ text: "@verifier retest #5", request_id: "retest-5" })` appends evidence. An optional request ID deduplicates posts by author. `@name` and `@all` notify other members; `@coordinator` sends a short pointer to the main session. Check `pending` and `undelivered`; accepting a notification does not mean it has been read. A normal final answer with no post in this activation is posted to the coordinator automatically.
+- `read_board({})` reads the next page. For `#5`, use `{ since: 4, limit: 1 }`. A lookup that skips unread posts does not acknowledge them. `swarm_status` reports the board head, member IDs, models, status and cursors.
+- A member calls `swarm_wait({ since: N })` alone, using `lastReadSeq` from `read_board`, never guessing from the head. A matching post blocks sleep both at the request and on finalization. After `DONE` and settlement the member releases its slot, timeout and activity timer. A mention resumes its saved session with the same agent ID. Set `mentions_only: false` to wake on any other author's ordinary post. Ordinary completion is not a wait. Use `Agent.resume` to explicitly continue a settled member.
+- `stop_subagent` retires a waiting member. Its name cannot be reused. Reload preserves waiting members; interrupted active work needs explicit review. No model polls the board.
+
+#### Channels and recovery
+
+Use `swarm_channel({ action: "create", channel: "ui" })` then `swarm_channel({ action: "subscribe", channel: "ui", member: "parser" })`. `unsubscribe` and `archive` use the same tool. Only the coordinator controls subscriptions. `post_message({ channel: "ui", text: "@#ui retest #5" })` posts to subscribers. Main is shared, and `@#main` is rejected. The coordinator can read all channels. Controls share the post log: subscribing later does not expose earlier channel posts, and unsubscribing does not erase previously visible evidence. `read_board({ channel: "ui" })` never advances the global cursor. Use unfiltered reads to catch up before waiting.
+
+Numbered posts live in `~/.pie/swarm/<session-id>/board.jsonl`, the roster and cursors in `members.json`, and the board identity in `swarm.json`. Writes take a local lock; stale writers are rejected. Reload before retrying a stale operation. Keep one active writer per session. Channels filter board tools, not access to the filesystem. Do not put secrets in briefs or board messages.
+
+After a restart Pie reports pending handoffs. Have the coordinator call `swarm_recover({})` to redeliver unread matching posts to waiting members with the current tool permissions. After reviewing possible side effects, `swarm_recover({ member: "parser" })` can continue an interrupted or failed member with a saved transcript. No external file watcher runs; the log does not guarantee exactly-once execution of model actions. An unstarted job with no transcript needs a new assignment.
+
+#### Member management
+
+- `swarm_model({})` lists available model IDs, not provider quota. `swarm_model({ member: "parser", model: "provider/model" })` changes the desired model of an idle waiting, failed or interrupted member. It takes effect on the next activation. Check `desired_model` and `applied_model` with `swarm_status`.
+- `Agent({ swarm: "parser-test", fork: "parser", prompt: "Verify #5" })` copies a saved waiting or completed member's history to a new transcript. The new member gets its own identity, tools and cursors. Forks copy historical context, not uncommitted files. Do not combine with `resume` or `inherit_context`.
+- `/swarm stop [name]` stops a member or the whole group. The coordinator can call `swarm_kill({ member: "parser" })` or specify `"all"`. Ordinary subagents and shell jobs are unaffected.
+- `workspace_mode` for `Agent` and Swarm `TaskExecute` defaults to `inherit` (shared cwd). In trusted Git projects `share` creates a worktree, `branch` an independent local clone. Both start at committed HEAD, excluding local edits, on `pie-swarm/<agent-id>` under the board's `workspaces/` directory. Relative file paths and shell commands run there through parent hooks. Replacement tools are rejected. Shell commands are not sandboxed. Stopping **never deletes** a checkout or merges work. Inspect the reported workspace, review and integrate changes, then remove it manually.
+
+#### Spending and monitoring
+
+`/swarm budget` reports usage. `/swarm budget 64 8 2000000 60` sets the defaults: 64 wake admissions, 8 per recipient in three minutes, 2,000,000 reported child assistant tokens, and 60 seconds between `@all` broadcasts. Changing limits does not reset counters. Initial assignments are not wakes. A wake counts when admitted, not when read. Usage is checked on completed responses; concurrent requests can exceed the threshold. This is not a provider billing cap. The coordinator's own tokens and unrelated agents are excluded.
+
+`/swarm monitor on` and `/swarm monitor off` control the local monitor. Every three minutes it checks unread results, unacknowledged handoffs, possible wait cycles and stalled work. It groups warnings, limits reminders per issue to three, and sleeps after five quiet checks. A coordinator `[done]` post stops monitoring until another brief or `[task]`. Checking uses no model; a warning may wake the coordinator and consume budget.
+
 ### Agent definitions
 
-Built-in profiles: `worker`, `researcher`, `reviewer`, `agy`.
+Built-in profiles: `worker`, `researcher`, `reviewer`, `verifier`, `agy`.
 
 User definitions: `~/.pie/agents/*.md`. Trusted project definitions: `.pie/agents/*.md`. Project definitions override user and built-in names only in a trusted project.
 
@@ -114,7 +158,7 @@ Review the delegated documentation without changing files.
 Return actionable findings with file references.
 ```
 
-`model` and `thinking` are optional. Tools are coding-tool names; the parent loadout remains the upper bound. An empty tools list creates a text-only agent. Orchestration tools are excluded to prevent recursive delegation.
+`model` and `thinking` are optional. Tools are coding-tool names; the parent loadout remains the upper bound. An empty list disables coding tools; native communication tools are separate. Orchestration tools are excluded to prevent recursive delegation.
 
 ### agy ACP subagents
 
