@@ -166,6 +166,35 @@ describe("agy ACP subagents", () => {
 		expect(runAgyAcp).not.toHaveBeenCalled();
 	});
 
+	it("starts different tasks from one TaskExecute call in parallel", async () => {
+		const release = Promise.withResolvers<void>();
+		const bothStarted = Promise.withResolvers<void>();
+		let running = 0;
+		vi.mocked(runAgyAcp).mockImplementation(async (options) => {
+			running++;
+			if (running === 2) bothStarted.resolve();
+			await raceWithAbortSignal(release.promise, options.signal);
+			running--;
+			return "end_turn";
+		});
+		await harness.session.bindExtensions({});
+		await execute("TaskCreate", { subject: "First task", description: "Do first task", agentType: "agy" });
+		await execute("TaskCreate", { subject: "Second task", description: "Do second task", agentType: "agy" });
+		const run = execute("TaskExecute", { task_ids: ["1", "2"] });
+		await bothStarted.promise;
+		expect(running).toBe(2);
+		expect(readTaskState(harness.sessionManager).tasks.map((task) => task.status)).toEqual([
+			"in_progress",
+			"in_progress",
+		]);
+		release.resolve();
+		await run;
+		expect(readTaskState(harness.sessionManager).tasks.map((task) => task.status)).toEqual([
+			"completed",
+			"completed",
+		]);
+	});
+
 	it("keeps partial output and returns linked tasks to pending on timeout", async () => {
 		const started = Promise.withResolvers<void>();
 		vi.mocked(runAgyAcp).mockImplementation(async (options) => {

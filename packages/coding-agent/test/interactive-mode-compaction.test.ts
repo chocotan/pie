@@ -331,6 +331,7 @@ describe("InteractiveMode compaction events", () => {
 			clearAllQueues: () => ({ steering: [], followUp: [] }),
 			updatePendingMessagesDisplay: vi.fn(),
 			session: { abort },
+			trackPendingAbort: vi.fn(),
 		};
 		const restoreQueuedMessagesToEditor = Reflect.get(InteractiveMode.prototype, "restoreQueuedMessagesToEditor") as (
 			this: typeof ui,

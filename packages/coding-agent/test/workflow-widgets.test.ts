@@ -1,6 +1,7 @@
 import { type TUI, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { BackgroundTask } from "../src/extensions/background/registry.ts";
+import type { ScheduledNotification } from "../src/extensions/background/schedule.ts";
 import type { SubagentRecord } from "../src/extensions/subagents/index.ts";
 import type { TaskRecord, TaskState } from "../src/extensions/tasks/index.ts";
 import { TaskDetailView, TodoPanel } from "../src/extensions/tasks/view.ts";
@@ -198,6 +199,31 @@ describe("workflow floating and inline widgets", () => {
 		}
 		panel.dispose();
 	});
+	it("renders cron work with its description and expression", () => {
+		const schedule: ScheduledNotification = {
+			id: "cron-1",
+			description: "Review the daily report",
+			cron: "*/5 * * * *",
+			message: "Review the report",
+			status: "scheduled",
+			startedAt: 0,
+			nextRunAt: 300_000,
+		};
+		const open = vi.fn();
+		const panel = new WorkPanel(
+			{ terminal: { rows: 24 }, requestRender: vi.fn() } as unknown as TUI,
+			[{ kind: "schedule", record: schedule, open, select: vi.fn() }],
+			vi.fn(),
+			vi.fn(),
+		);
+		const row = stripAnsi(panel.render(80)[1] ?? "");
+		expect(row).toContain("Cron Review the daily report");
+		expect(row).toContain("*/5 * * * *");
+		panel.handleMouse(mouse(3, 1));
+		expect(open).toHaveBeenCalledExactlyOnceWith();
+		panel.dispose();
+	});
+
 	it("shows each subagent's start time next to its elapsed time", () => {
 		const now = Date.now();
 		const startedAt = now - 65_000;

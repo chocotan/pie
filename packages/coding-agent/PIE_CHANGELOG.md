@@ -10,6 +10,7 @@
 ### Added
 
 - Built-in `agy` subagent type and `backend: agy-acp` profiles, connecting `agy acp` with streamed text/thinking, permission dialogs, saved sessions, task tracking, cancellation, and timeouts.
+- Session-owned cron notifications with descriptions, `schedule_create`/`schedule_delete` tools, durable schedules, and injected follow-up messages that trigger a turn when idle. Cron work appears as `Cron` rows in the shared Background panel.
 - Searchable **Compaction model** picker in `/settings`, with a **Follow current model** choice and persistent configuration.
 - Built-in `compact-model` plugin with a `compactModel` setting for using a separate model for manual and automatic compaction, preserving the default summary behavior and falling back on failure.
 - Replaceable `retry` plugin that owns automatic retry while loaded, retrying every failed turn except context overflow, continuing output-limited responses, nudging empty ones, supporting a per-session subagent policy through a system-prompt matcher, and adding `/retry status|reset`. Adapted from pi-retry.
@@ -26,7 +27,7 @@
 
 ### Changed
 
-- Synced Pi upstream through `17660c860` (SDK 1.8.0), preserving Pie's workflow plugins, combined panels and responsive floating-widget visibility.
+- Synced Pi upstream through `e2e2288af` (SDK 1.10.0), preserving Pie's workflow plugins, combined panels and responsive floating-widget visibility.
 - Installation, updates, release metadata and project links now use the renamed `chocotan/pie` GitHub repository.
 - Todo keeps its task status order and removes the oldest completed tasks above ten records while preserving unfinished work. The combined Background panel retains the existing subagent completion cleanup.
 - Background shell jobs and subagents share one `Background` floating panel, with `BG`/`Agent` labels, a combined five-row limit, and shared overflow and dismissal. All entries sort strictly by start time, newest first; `/jobs`, `/agents`, `bg_status`, and `list_subagents` follow the same time order.
@@ -42,6 +43,7 @@
 
 ### Fixed
 
+- Esc cancellation now forms a shared submission barrier: Enter and Alt+Enter wait for the active abort to settle instead of leaving new messages stranded in steering/follow-up queues, including with custom editors, retry cancellation, and repeated Esc presses.
 - Duplicate idle reports and presentation-only messages preserve the continue watchdog countdown. Redundant idle reports from other sessions also preserve a private decision already in progress.
 - Continue watchdog now tracks activity only in the current process and no longer reads or writes `PI_EXTENSION_UTILS_PROCESS_DOMAIN`. This removes the startup failure `Continue watchdog process domain failed (CONNECTION_UNAVAILABLE)` after a stale declaration survived in a shell or tmux server.
 - Subagents that reach their turn limit are now asked to wrap up and get ten more turns to return a final answer; only then are they stopped. A wrap-up that finishes is reported as `Subagent wrapped up at turn limit`.

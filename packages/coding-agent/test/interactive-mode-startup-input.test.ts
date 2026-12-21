@@ -14,6 +14,7 @@ type SubmitContext = {
 		prompt: (text: string, options?: unknown) => Promise<void>;
 	};
 	flushPendingBashComponents: () => void;
+	waitForPendingAbort: () => Promise<boolean>;
 	onInputCallback?: (text: string) => void;
 	pendingUserInputs: string[];
 };
@@ -50,6 +51,7 @@ function createSubmitContext(): SubmitContext {
 			prompt: vi.fn(async () => {}),
 		},
 		flushPendingBashComponents: vi.fn(),
+		waitForPendingAbort: vi.fn(async () => true),
 		pendingUserInputs: [],
 	};
 }

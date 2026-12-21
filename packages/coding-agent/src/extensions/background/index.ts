@@ -20,6 +20,12 @@ import {
 	sortBackgroundTasks,
 } from "./registry.ts";
 import { renderBackgroundCompletion } from "./renderers.ts";
+import {
+	readScheduledNotifications,
+	SCHEDULE_STATE_ENTRY,
+	type ScheduledNotification,
+	ScheduleRegistry,
+} from "./schedule.ts";
 import { BackgroundDetailView } from "./view.ts";
 
 const runSchema = Type.Object({
@@ -63,6 +69,7 @@ export function createBackgroundExtension(options: { agentDir?: string } = {}): 
 	return (pi) => {
 		pi.registerMessageRenderer("background-task-notification", renderBackgroundCompletion);
 		let registry: BackgroundRegistry | undefined;
+		let schedules: ScheduleRegistry | undefined;
 		let context: ExtensionContext | undefined;
 		let closeDetail: (() => void) | undefined;
 		const taskLinks = new Map<string, { taskId: string; owner: string }>();
@@ -71,6 +78,19 @@ export function createBackgroundExtension(options: { agentDir?: string } = {}): 
 			if (!registry || ctx.sessionManager.getSessionId() !== context?.sessionManager.getSessionId())
 				throw new Error("Background task session is not active");
 			return registry;
+		};
+		const currentSchedules = (ctx: ExtensionContext): ScheduleRegistry => {
+			if (!schedules || ctx.sessionManager.getSessionId() !== context?.sessionManager.getSessionId())
+				throw new Error("Background task session is not active");
+			return schedules;
+		};
+		const persistSchedules = (owner: ScheduleRegistry, before: ScheduledNotification[]) => {
+			try {
+				pi.appendEntry(SCHEDULE_STATE_ENTRY, { schedules: owner.list() });
+			} catch (error) {
+				owner.restore(before);
+				throw error;
+			}
 		};
 		const result = (value: unknown) => ({
 			content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
@@ -101,23 +121,32 @@ export function createBackgroundExtension(options: { agentDir?: string } = {}): 
 			}
 		};
 		const all = async (ctx: ExtensionContext) => {
-			const tasks = sortBackgroundTasks(current(ctx).list());
+			const items = [
+				...sortBackgroundTasks(current(ctx).list()).map((record) => ({ kind: "shell" as const, record })),
+				...currentSchedules(ctx)
+					.list()
+					.map((record) => ({ kind: "schedule" as const, record })),
+			].sort((a, b) => b.record.startedAt - a.record.startedAt);
 			if (!ctx.hasUI) {
 				pi.sendMessage({
 					customType: "pie.background-list",
-					content: JSON.stringify(tasks, null, 2),
+					content: JSON.stringify(items, null, 2),
 					display: true,
 				});
 				return;
 			}
-			if (!tasks.length) {
-				ctx.ui.notify("No background shell tasks", "info");
+			if (!items.length) {
+				ctx.ui.notify("No background work", "info");
 				return;
 			}
-			const labels = tasks.map((task) => `${task.description} · ${task.status} · ${task.id}`);
+			const labels = items.map(
+				(item) =>
+					`${item.kind === "shell" ? "BG" : "Cron"} · ${item.record.description} · ${item.record.status} · ${item.record.id}`,
+			);
 			const selected = await ctx.ui.select("Background tasks", labels);
-			const task = tasks[labels.indexOf(selected ?? "")];
-			if (task) await detail(task, ctx);
+			const item = items[labels.indexOf(selected ?? "")];
+			if (item?.kind === "shell") await detail(item.record, ctx);
+			if (item?.kind === "schedule") scheduleDetail(item.record, ctx);
 		};
 		const refresh = () => {
 			if (!context || !registry) return;
@@ -133,8 +162,28 @@ export function createBackgroundExtension(options: { agentDir?: string } = {}): 
 				ctx,
 			);
 		};
+		const scheduleDetail = (schedule: ScheduledNotification, ctx: ExtensionContext) => {
+			const current = currentSchedules(ctx).resolve(schedule.id);
+			const next = new Date(current.nextRunAt).toLocaleString();
+			ctx.ui.notify(`${current.description} · ${current.cron} · next ${next}`, "info");
+		};
+		const refreshSchedules = () => {
+			if (!context || !schedules) return;
+			const ctx = context;
+			updateWorkPanel(
+				"schedule",
+				schedules.list().map((record) => ({
+					kind: "schedule",
+					record,
+					open: () => scheduleDetail(record, ctx),
+					select: () => scheduleDetail(record, ctx),
+				})),
+				ctx,
+			);
+		};
 		pi.on("session_start", async (_event, ctx) => {
 			await registry?.shutdown();
+			schedules?.shutdown();
 			taskLinks.clear();
 			context = ctx;
 			registry = new BackgroundRegistry({
@@ -184,11 +233,36 @@ export function createBackgroundExtension(options: { agentDir?: string } = {}): 
 				},
 			});
 			refresh();
+			schedules = new ScheduleRegistry({
+				onChange: refreshSchedules,
+				onError: report,
+				onTrigger: (schedule) => {
+					if (context !== ctx) return;
+					pi.sendMessage(
+						{
+							customType: "pie.scheduled-notification",
+							display: true,
+							details: schedule,
+							content: `<scheduled-notification>\n${JSON.stringify({ id: schedule.id, description: schedule.description, cron: schedule.cron })}\n${schedule.message}\n</scheduled-notification>`,
+						},
+						{ deliverAs: "followUp", triggerTurn: true },
+					);
+				},
+			});
+			schedules.restore(readScheduledNotifications(ctx.sessionManager));
+		});
+		pi.on("session_tree", (_event, ctx) => {
+			schedules?.restore(readScheduledNotifications(ctx.sessionManager));
 		});
 		pi.on("session_shutdown", async () => {
 			closeDetail?.();
-			if (context) clearWorkPanel("shell", context);
+			if (context) {
+				clearWorkPanel("shell", context);
+				clearWorkPanel("schedule", context);
+			}
 			context = undefined;
+			schedules?.shutdown();
+			schedules = undefined;
 			await registry?.shutdown();
 		});
 		pi.registerTool({
@@ -305,8 +379,58 @@ export function createBackgroundExtension(options: { agentDir?: string } = {}): 
 				return result(await current(ctx).stop(args.taskId));
 			},
 		});
+		pi.registerTool({
+			name: "schedule_create",
+			label: "Schedule notification",
+			parameters: Type.Object({
+				description: Type.String({ minLength: 1, maxLength: 400 }),
+				cron: Type.String({ minLength: 1, maxLength: 100, description: "Standard five-field crontab expression" }),
+				message: Type.String({
+					minLength: 1,
+					maxLength: 4000,
+					description: "Message injected when the schedule triggers",
+				}),
+			}),
+			executionMode: "sequential",
+			description:
+				"Create a session-owned cron notification with a description and injected message. Uses local time and standard five-field crontab syntax. The schedule persists across reloads; missed occurrences while Pie is not running are not replayed.",
+			promptSnippet: "Create a cron-triggered notification",
+			promptGuidelines: [
+				"Use schedule_create only when the user asks for a recurring notification or agent prompt; the trigger starts a turn when idle and queues a follow-up while busy.",
+			],
+			async execute(_id, args, _signal, _update, ctx) {
+				if (ctx.mode !== "tui" && ctx.mode !== "rpc")
+					throw new Error("Scheduled notifications require a persistent TUI or RPC session");
+				const owner = currentSchedules(ctx);
+				const before = owner.list();
+				const schedule = owner.create(args);
+				persistSchedules(owner, before);
+				return result({
+					schedule,
+					nextRun: new Date(schedule.nextRunAt).toISOString(),
+					guidance:
+						"The message will trigger a turn when idle or queue as a follow-up while busy; use schedule_delete with its ID to cancel.",
+				});
+			},
+		});
+		pi.registerTool({
+			name: "schedule_delete",
+			label: "Delete scheduled notification",
+			parameters: Type.Object({ scheduleId: Type.String({ minLength: 1 }) }),
+			executionMode: "sequential",
+			description: "Delete one of this session's scheduled notifications by ID or unambiguous ID prefix.",
+			async execute(_id, args, _signal, _update, ctx) {
+				if (ctx.mode !== "tui" && ctx.mode !== "rpc")
+					throw new Error("Scheduled notifications require a persistent TUI or RPC session");
+				const owner = currentSchedules(ctx);
+				const before = owner.list();
+				const schedule = owner.delete(args.scheduleId);
+				persistSchedules(owner, before);
+				return result({ deleted: schedule });
+			},
+		});
 		pi.registerCommand("jobs", {
-			description: "Show background shell tasks and output",
+			description: "Show background work and output",
 			async handler(args, ctx) {
 				showWorkPanel(ctx);
 				refresh();

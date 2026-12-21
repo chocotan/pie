@@ -295,6 +295,13 @@ type CompactionQueuedMessage = {
 	mode: "steer" | "followUp";
 };
 
+type PendingAbort = {
+	session: AgentSession;
+	abort: Promise<void>;
+	settled: Promise<void>;
+	settle: () => void;
+};
+
 type CompactionCostNotice = {
 	type: "compaction_cost";
 	kind: "compaction" | "branch_summary";
@@ -690,6 +697,7 @@ export class InteractiveMode {
 
 	// Shutdown state
 	private shutdownRequested = false;
+	private pendingAbort?: PendingAbort;
 
 	/** Reports working, blocked, done, and error states to terminals that support OSC 7501. */
 	private readonly programStatus = new ProgramStatusReporter(
@@ -2750,6 +2758,7 @@ export class InteractiveMode {
 	}
 
 	private resetExtensionUI(): void {
+		this.pendingAbort = undefined;
 		if (this.extensionDialogs.length > 0) {
 			for (const dialog of this.extensionDialogs) {
 				dialog.component.dispose?.();
@@ -3685,6 +3694,8 @@ export class InteractiveMode {
 				}
 			}
 
+			if (!(await this.waitForPendingAbort())) return;
+
 			// Queue input during compaction (extension commands execute immediately)
 			if (this.session.isCompacting) {
 				if (this.isExtensionCommand(text)) {
@@ -4121,7 +4132,8 @@ export class InteractiveMode {
 				// Set up escape to abort retry
 				this.retryEscapeHandler = this.defaultEditor.onEscape;
 				this.defaultEditor.onEscape = () => {
-					this.session.abortRetry();
+					const session = this.session;
+					this.trackPendingAbort(session, session.abort());
 				};
 				this.showStatusIndicator(
 					new RetryStatusIndicator(this.ui, event.attempt, event.maxAttempts, event.delayMs),
@@ -4949,7 +4961,7 @@ export class InteractiveMode {
 
 	private async handleFollowUp(): Promise<void> {
 		const text = (this.editor.getExpandedText?.() ?? this.editor.getText()).trim();
-		if (!text) return;
+		if (!text || !(await this.waitForPendingAbort())) return;
 
 		// Queue input during compaction (extension commands execute immediately)
 		if (this.session.isCompacting) {
@@ -5226,23 +5238,50 @@ export class InteractiveMode {
 		}
 	}
 
+	private async waitForPendingAbort(): Promise<boolean> {
+		while (this.pendingAbort) {
+			const pending = this.pendingAbort;
+			await pending.settled;
+			if (this.pendingAbort === pending) this.pendingAbort = undefined;
+			if (this.session !== pending.session || this.isShuttingDown || this.shutdownRequested) return false;
+		}
+		return !this.isShuttingDown && !this.shutdownRequested;
+	}
+
+	private trackPendingAbort(session: AgentSession, abort: Promise<void>): void {
+		let pending = this.pendingAbort;
+		if (pending?.session === session) {
+			pending.abort = abort;
+		} else {
+			let settle!: () => void;
+			const settled = new Promise<void>((resolve) => {
+				settle = resolve;
+			});
+			pending = { session, abort, settled, settle };
+			this.pendingAbort = pending;
+		}
+		const current = pending;
+		void abort.finally(() => {
+			if (current.abort !== abort) return;
+			current.settle();
+			if (this.pendingAbort === current) this.pendingAbort = undefined;
+		});
+	}
+
 	private restoreQueuedMessagesToEditor(options?: { abort?: boolean; currentText?: string }): number {
 		const { steering, followUp } = this.clearAllQueues();
 		const allQueued = [...steering, ...followUp];
-		if (allQueued.length === 0) {
-			this.updatePendingMessagesDisplay();
-			if (options?.abort) {
-				void this.session.abort();
-			}
-			return 0;
+		if (allQueued.length > 0) {
+			const queuedText = allQueued.join("\n\n");
+			const currentText = options?.currentText ?? this.editor.getExpandedText?.() ?? this.editor.getText();
+			const combinedText = [queuedText, currentText].filter((t) => t.trim()).join("\n\n");
+			this.editor.setText(combinedText);
 		}
-		const queuedText = allQueued.join("\n\n");
-		const currentText = options?.currentText ?? this.editor.getExpandedText?.() ?? this.editor.getText();
-		const combinedText = [queuedText, currentText].filter((t) => t.trim()).join("\n\n");
-		this.editor.setText(combinedText);
 		this.updatePendingMessagesDisplay();
 		if (options?.abort) {
-			void this.session.abort();
+			// Successive Esc aborts share one barrier so waiting submissions resume in input order.
+			const session = this.session;
+			this.trackPendingAbort(session, session.abort());
 		}
 		return allQueued.length;
 	}

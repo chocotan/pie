@@ -1,6 +1,6 @@
 # Pie built-in plugins
 
-Pie ships task tracking, subagents, background shell jobs, structured user questions, Ponytail and a usage dashboard as built-in plugins. The terminal provides a rounded composer and dismissible Todo and Background panels stacked at the top right. It is a fork of [Pi](https://github.com/earendil-works/pi), originally created by Mario Zechner; the original MIT license is preserved.
+Pie ships task tracking, subagents, background shell jobs and cron notifications, structured user questions, Ponytail and a usage dashboard as built-in plugins. The terminal provides a rounded composer and dismissible Todo and Background panels stacked at the top right. It is a fork of [Pi](https://github.com/earendil-works/pi), originally created by Mario Zechner; the original MIT license is preserved.
 
 ## Configuration directory
 
@@ -94,7 +94,7 @@ Runs are session-owned. Quit, reload, session replacement, and tree navigation s
 
 Provider-reported native child usage is recorded through `pi.appendUsage()` once. Reading the result again does not add usage.
 
-The `Agent` tool row shows its invocation description rather than listing prompt, model, and execution options. Result queries use the saved run's description; expand either row to inspect all parameters. Subagents and shell jobs share one `Background` panel below Todo. Each row has an `Agent` or `BG` label, a description, status icon, start time and elapsed time; agent rows also show current/max turns. All entries sort by start time, newest first, regardless of status or type. Empty lists stay hidden; the panel has one close button, and either `/agents` or `/jobs` reopens it. Tool calls stay on separate rows. Click an agent row to open its own conversation, including instructions, Thinking, tool calls, and answers; close or press Escape to return to the parent. The combined list shows at most five rows, with a `view all` entrance for the remaining entries; smaller terminals show fewer. The overflow list preserves agent result, stop and steering actions. `/agents` and `list_subagents` also sort all agents by start time, newest first. Above ten subagent records, the oldest successful completions are removed from the active list. Running, queued and unsuccessful runs are preserved. Cleanup is saved on the session branch; it does not delete child-session files or change recorded usage. `/agents` retains result, stop, and steering actions.
+The `Agent` tool row shows its invocation description rather than listing prompt, model, and execution options. Result queries use the saved run's description; expand either row to inspect all parameters. Subagents and shell jobs share one `Background` panel below Todo. Each row has an `Agent`, `BG`, or `Cron` label, a description, and a status icon. Agent and shell rows show start time and elapsed time; agent rows also show current/max turns, and cron rows show their expression. All entries sort by start time, newest first, regardless of status or type. Empty lists stay hidden; the panel has one close button, and either `/agents` or `/jobs` reopens it. Tool calls stay on separate rows. Click an agent row to open its own conversation, including instructions, Thinking, tool calls, and answers; close or press Escape to return to the parent. The combined list shows at most five rows, with a `view all` entrance for the remaining entries; smaller terminals show fewer. The overflow list preserves agent result, stop and steering actions. `/agents` and `list_subagents` also sort all agents by start time, newest first. Above ten subagent records, the oldest successful completions are removed from the active list. Running, queued and unsuccessful runs are preserved. Cleanup is saved on the session branch; it does not delete child-session files or change recorded usage. `/agents` retains result, stop, and steering actions.
 
 ### Agent definitions
 
@@ -239,7 +239,7 @@ Omit `compactModel` or set it to `null` to use the session model. Project settin
 
 Disable the plugin with `"extensions": ["-builtin:compact-model"]` or `--no-extensions`. When using another extension that generates compaction summaries, disable this plugin to avoid duplicate requests.
 
-## Background shell jobs
+## Background jobs
 
 Tools: `bg_run`, `bg_status`, `bg_logs`, `bg_kill`. `/jobs` lists this session's jobs; `/jobs <id>` opens output. `bg_run` requires `command`, a short `name`, and `timeoutSeconds`. Set `timeoutSeconds: 0` for unlimited runtime. Optional fields are `description`, `shell` (`bash` or `powershell`), `notifyOnCompletion`, `triggerOnCompletion`, and `taskId`. A linked task is marked in progress when the job starts and completed when it exits successfully; failure, timeout, or kill returns it to pending. Bash uses Pie's existing shell path and command prefix. Jobs require a persistent TUI or RPC session.
 
@@ -251,6 +251,14 @@ While a running job produces no stdout or stderr, Pie sends the parent an inacti
 
 Shutdown, reload and session replacement stop owned process trees. Saved PID files never grant ownership after a reload. Normal extension permission hooks apply to `bg_run`; a disabled or replaced shell is rejected. The feature uses ordinary user permissions and is not an operating-system sandbox. See the [ISC attribution and integration boundary](third-party/pi-background-tasks/NOTICE.md), including the low-level SDK override limitation. Separate upstream Fusion/delegate/attestation systems are outside this shell port.
 
+### Cron notifications
+
+Tools: `schedule_create`, `schedule_delete`. Create a schedule with a nonempty `description`, a standard five-field `cron` expression, and the `message` to inject. Cron uses the local timezone. Creation returns the schedule ID and next occurrence; delete by that ID or an unambiguous prefix.
+
+Schedules are stored on the active session branch and restored after reload or resume. They require a persistent TUI or RPC session. A trigger injects `pie.scheduled-notification` with `deliverAs: "followUp"` and `triggerTurn: true`: an idle session starts a turn, while a busy session receives it as a follow-up. Timers are session-owned and unreferenced; shutdown clears them. Missed occurrences while Pie is not running are not replayed.
+
+Cron work appears with a `Cron` label, description, status, and expression in the shared Background panel and `/jobs`. Selecting a row reports its next occurrence. Closing the panel does not delete the schedule; use `schedule_delete` to cancel it.
+
 ## Usage dashboard
 
 `/usage [day|week|month|total|cal]` opens the recorded token and cost dashboard. It groups usage by provider/model, supports period navigation and rescanning, and includes a calendar heatmap. Non-interactive modes write the table or calendar to stderr. It reads Pie's session directory, including directory overrides, and makes no provider or subscription-quota requests. Keyboard shortcuts are configurable under `app.usage.*` in `keybindings.json`.
@@ -260,7 +268,7 @@ The implementation is adapted from [pi-usage](https://github.com/chocotan/pi-usa
 ## Terminal behavior
 
 - The conversation uses the full terminal width. There is no application sidebar.
-- Todo and Background (subagents and shell jobs) are non-capturing floating panels at the top right, in that order. They hide when empty. Their entire stacked region also hides automatically when its rendered width exceeds 60% of the terminal width or its full height, including panel spacing, exceeds 50% of the terminal height. It reappears when there is enough room again; this does not reopen panels closed manually. Detail overlays and other dialogs keep their existing sizing. After closing a panel with `[x]`, reopen Todo with `/tasks` and Background with either `/agents` or `/jobs`. `/agents` and `/jobs` also open a selection list; press Escape to dismiss the list and leave the panel visible.
+- Todo and Background (subagents, shell jobs and cron notifications) are non-capturing floating panels at the top right, in that order. They hide when empty. Their entire stacked region also hides automatically when its rendered width exceeds 60% of the terminal width or its full height, including panel spacing, exceeds 50% of the terminal height. It reappears when there is enough room again; this does not reopen panels closed manually. Detail overlays and other dialogs keep their existing sizing. After closing a panel with `[x]`, reopen Todo with `/tasks` and Background with either `/agents` or `/jobs`. `/agents` and `/jobs` also open a selection list; press Escape to dismiss the list and leave the panel visible.
 - Rounded input borders show current run status/time on the left.
 - Token and context statistics use the original Pi footer, including input/output, cache reads/writes, cache hit rate, cost, and right-aligned model/thinking. Directories outside Git repositories have no branch placeholder.
 - Thinking stays collapsed while it streams and after it ends, showing a one-line preview of its latest content on the header. Clicking the header or the expanded body toggles it; the subagent detail view still expands live thinking. Explicit manual and global visibility choices are respected.

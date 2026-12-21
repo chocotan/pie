@@ -1,4 +1,4 @@
-// One floating list for session-owned subagents and background shell jobs.
+// One floating list for session-owned subagents, background shell jobs, and cron notifications.
 import {
 	type Component,
 	type TUI,
@@ -14,9 +14,14 @@ import { highlightHover } from "../modes/interactive/components/hover-style.ts";
 import { formatMessageTime } from "../modes/interactive/components/message-time.ts";
 import { theme } from "../modes/interactive/theme/theme.ts";
 import type { BackgroundTask } from "./background/registry.ts";
+import type { ScheduledNotification } from "./background/schedule.ts";
 import type { SubagentRecord } from "./subagents/index.ts";
 
-export type WorkItem = ({ kind: "agent"; record: SubagentRecord } | { kind: "shell"; record: BackgroundTask }) & {
+export type WorkItem = (
+	| { kind: "agent"; record: SubagentRecord }
+	| { kind: "shell"; record: BackgroundTask }
+	| { kind: "schedule"; record: ScheduledNotification }
+) & {
 	open: () => void;
 	select: () => void;
 };
@@ -70,7 +75,7 @@ function renderPanel(state: PanelState, ctx: ExtensionContext): void {
 						(items) => {
 							const labels = items.map(
 								(item) =>
-									`${item.kind === "agent" ? "Agent" : "BG"} · ${item.record.description} · ${item.record.status} · ${item.record.id}`,
+									`${item.kind === "agent" ? "Agent" : item.kind === "schedule" ? "Cron" : "BG"} · ${item.record.description} · ${item.record.status} · ${item.record.id}`,
 							);
 							void ctx.ui
 								.select("Background work", labels)
@@ -147,15 +152,26 @@ export class WorkPanel implements Component {
 				this.spinner ??= new ActivityDot(this.ui);
 				icon = this.spinner.renderDot();
 			}
-			const end = record.finishedAt ?? (running ? Date.now() : record.startedAt);
+			const end =
+				item.kind === "schedule"
+					? item.record.startedAt
+					: (item.record.finishedAt ?? (running ? Date.now() : item.record.startedAt));
 			const progress =
 				item.kind === "agent" && item.record.turns !== undefined && item.record.maxTurns !== undefined
 					? ` ${item.record.turns}/${item.record.maxTurns}`
 					: "";
-			const duration = `${progress} ${formatMessageTime(record.startedAt)} · ${Math.max(0, Math.floor((end - record.startedAt) / 1000))}s`;
-			const label = item.kind === "agent" ? "Agent" : "BG";
+			const duration =
+				item.kind === "schedule"
+					? ` ${item.record.cron}`
+					: `${progress} ${formatMessageTime(record.startedAt)} · ${Math.max(0, Math.floor((end - record.startedAt) / 1000))}s`;
+			const label = item.kind === "agent" ? "Agent" : item.kind === "schedule" ? "Cron" : "BG";
 			const description = truncateToWidth(
-				record.description || (item.kind === "agent" ? item.record.agent : item.record.name),
+				record.description ||
+					(item.kind === "agent"
+						? item.record.agent
+						: item.kind === "shell"
+							? item.record.name
+							: item.record.cron),
 				Math.max(0, inner - visibleWidth(duration) - label.length - 3),
 				"…",
 			);
