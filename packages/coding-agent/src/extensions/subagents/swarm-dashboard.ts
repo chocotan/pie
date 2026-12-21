@@ -77,7 +77,6 @@ function team(snapshot: SwarmSnapshot, posts: readonly SwarmPost[], plan: Plan, 
 	const work = live ? snapshot.work?.() : undefined;
 	const tasks = new Map(work?.tasks.map((task) => [task.id, task]));
 	const nodes = new Map<string, Node>();
-	const attached = new Set<string>();
 	const node = (name: string) => {
 		let value = nodes.get(name);
 		if (!value) {
@@ -126,7 +125,6 @@ function team(snapshot: SwarmSnapshot, posts: readonly SwarmPost[], plan: Plan, 
 				.join(" · ");
 			const linked = member.taskId ? tasks.get(member.taskId) : undefined;
 			const task = !member.killed && (!linked?.owner || linked.owner === member.agent_id) ? linked : undefined;
-			if (task) attached.add(task.id);
 			const taskId = task?.id ?? (!linked ? member.taskId : undefined);
 			const taskLabel = taskId ? `${/^\d+$/.test(taskId) ? "T" : ""}${plain(taskId)} · ` : "";
 			const title =
@@ -152,7 +150,7 @@ function team(snapshot: SwarmSnapshot, posts: readonly SwarmPost[], plan: Plan, 
 			if (!nodes.has(name)) nodes.set(name, { name, assignment: plain(assignment), state: "planned", time: "—" });
 		}
 	}
-	return { nodes, work, attached };
+	return { nodes, work };
 }
 
 function totals(nodes: Iterable<Node>): string {
@@ -172,7 +170,7 @@ function summary(item: Node): string {
 
 /** Put current work and ownership ahead of historical posts and diagnostics. */
 export function teamOverview(snapshot: SwarmSnapshot, plan: Plan, width: number): string[] {
-	const { nodes, work, attached } = team(snapshot, snapshot.posts, plan, true);
+	const { nodes, work } = team(snapshot, snapshot.posts, plan, true);
 	const rows: string[] = [];
 	const goal = plan ? `${plain(plan.goal.title)} · ${plain(plan.goal.line)}` : plain(snapshot.objective ?? "");
 	if (goal)
@@ -235,14 +233,9 @@ export function teamOverview(snapshot: SwarmSnapshot, plan: Plan, width: number)
 		}
 		for (const item of people) add(item);
 	}
-	if (work) {
-		const extra = workGraph(
-			work.tasks.filter((t) => !attached.has(t.id)),
-			work.items,
-			width,
-			"Other tasks",
-		);
-		if (extra.length) rows.push("", ...extra);
+	if (work?.tasks.length) {
+		const allTasks = workGraph(work.tasks, work.items, width, "Tasks");
+		rows.push("", ...allTasks);
 	}
 	return rows;
 }

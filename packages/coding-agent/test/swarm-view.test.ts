@@ -325,7 +325,10 @@ describe("SwarmView", () => {
 			expect(text()).toMatch(/@worker\s+● running\s+1m 05s\s+T12 · 修复空格处理 · edit parser.ts/);
 			expect(text()).toMatch(/@test\s+✓ completed\s+32s\s+增加边界测试/);
 			expect(text()).toMatch(/@audit\s+◷ queued\s+—\s+T13 · 验收 · waiting for T12/);
-			expect(text()).toContain("T14 ← T13 构建发布包");
+			expect(text()).toContain("Tasks (3)");
+			expect(text()).toContain("T12 修复空格处理 [in progress]");
+			expect(text()).toContain("T13 ← T12 验收 [pending]");
+			expect(text()).toContain("T14 ← T13 构建发布包 [pending]");
 			expect(text()).not.toContain("private notes");
 			vi.advanceTimersByTime(5000);
 			expect(text()).toContain("1m 10s");
