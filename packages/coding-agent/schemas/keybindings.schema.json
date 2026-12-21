@@ -243,6 +243,30 @@
       "$ref": "#/$defs/KeybindingValue",
       "description": "Toggle questionnaire option"
     },
+    "app.swarm.follow": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Swarm: toggle follow mode"
+    },
+    "app.swarm.filter": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Swarm: change the overview filter"
+    },
+    "app.swarm.zoom": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Swarm: zoom the focused pane or restore the overview"
+    },
+    "app.swarm.expand": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Swarm: expand or collapse the post reader"
+    },
+    "app.swarm.previous": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Swarm: focus the previous overview pane"
+    },
+    "app.swarm.next": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Swarm: focus the next overview pane"
+    },
     "app.usage.day": {
       "$ref": "#/$defs/KeybindingValue",
       "description": "Usage: day view"

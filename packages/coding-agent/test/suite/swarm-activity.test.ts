@@ -237,15 +237,55 @@ describe("Swarm activity", () => {
 				expect(text).toContain("Improve input handling");
 				expect(text).toContain("@task-1");
 				expect(text).toContain("Check edge cases");
-				expect(text).toContain("BG Smoke [completed]");
-				expect(text).toContain("Agent Examples [completed]");
 				expect(text).not.toContain("printf smoke");
-				if (tab === "overview") expect(text).toContain("2/3 completed");
-				else expect(text).toContain("└─ @task-1 [waiting]");
+				if (tab === "overview") {
+					expect(text).toContain("2/3 completed");
+					expect(text).toContain("T1 Check edge cases [in progress]  @task-1");
+					expect(text).toMatch(/@task-1\s+◷ waiting/);
+					expect(text).toContain("Background · 2 jobs");
+					expect(text).toContain("T2  BG Smoke  ✓ completed");
+					expect(text).toContain("T3  Agent Examples  ✓ completed");
+				} else {
+					expect(text).toContain("BG Smoke [completed]");
+					expect(text).toContain("Agent Examples [completed]");
+					expect(text).toContain("└─ @task-1 [waiting]");
+				}
 			} finally {
 				view.dispose?.();
 			}
 		}
+		expect(h.eventsOfType("agent_start")).toHaveLength(0);
+	});
+
+	it("keeps human read marks across both Overview entry points without consuming a coordinator handoff", async () => {
+		initTheme("dark");
+		const ui = createTestUiContext();
+		const overlays = vi.spyOn(ui, "custom");
+		await h.session.bindExtensions({ mode: "tui", uiContext: ui });
+		const open = async (command: string) => {
+			await h.session.prompt(command);
+			const factory = overlays.mock.calls.at(-1)![0];
+			const view = await factory(
+				{ terminal: { rows: 32 }, requestRender() {} } as TUI,
+				theme,
+				new KeybindingsManager(),
+				() => {},
+			);
+			try {
+				return view.render(108).map(stripTerminalSequences).join("\n");
+			} finally {
+				view.dispose?.();
+			}
+		};
+		await execute("post_message", { text: "First report" });
+		expect(await open("/swarm")).toContain("Posts · 1 · 0 unread");
+		await execute("post_message", { text: "Second report" });
+		await execute("post_message", { text: "Third report" });
+		expect(await open("/swarm overview")).toContain("Posts · 3 · 1 unread");
+		expect(await execute("read_board", { status: true })).toMatchObject({
+			head: 3,
+			members: [{ name: "coordinator", last_read_seq: 0 }],
+		});
 		expect(h.eventsOfType("agent_start")).toHaveLength(0);
 	});
 

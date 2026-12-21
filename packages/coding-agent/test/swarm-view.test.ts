@@ -154,8 +154,11 @@ describe("SwarmView", () => {
 		const live = text();
 		expect(live).toContain("Goal  Repair the parser output · Check all callers");
 		expect(live).toContain("Inputs · Allow empty strings");
-		expect(live).toMatch(/@worker\s+● running\s+—\s+t-2 · Review empty text · read · auditor · #main #review\s+#9/);
-		expect(live).toMatch(/Member\s+State\s+Elapsed\s+Task \/ activity/);
+		expect(live).toMatch(/Roster · 1 member · 0 waiting/);
+		expect(live).toMatch(/@worker\s+● running\s+—\s+read · t-2 · Review empty text\s+faux\/local\s+posted .* #9/);
+		expect(live).toContain("auditor · #main #review");
+		expect(live).toContain("Posts · 4");
+		expect(live).toContain("Message · #9 @worker");
 		expect(live).toContain("Channels  main · dev");
 		expect(live).toContain("#main #review");
 		expect(live).not.toMatch(/Narrator|private/);
@@ -545,10 +548,10 @@ describe("SwarmView", () => {
 				expect(lines).toHaveLength(terminal.rows);
 				expect(lines.every((line) => visibleWidth(line) <= width)).toBe(true);
 			}
-			view.handleInput("\t");
+			view.handleInput("\x1b[1;5C");
 		}
 		snapshot.posts = [];
-		view.handleInput("\t");
+		view.handleInput("\x1b[1;5C");
 		view.invalidate();
 		expect(text()).toContain("No posts yet");
 		view.handleInput("#");

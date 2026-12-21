@@ -48,6 +48,7 @@
 - Background task and subagent completion notifications now show compact, expandable status summaries instead of transport type names and raw JSON.
 - Background task and subagent completion notifications now steer active runs so the parent can adapt its next step, and `steeringMode` defaults to `all` so simultaneous steering messages are delivered in one model request.
 - `/swarm graph` now draws assignments, handoffs, returns and verification reports in one chronological diagram with clickable post numbers and a compact layout for narrow terminals. The team tree below it shows return paths, recipients and report summaries under each sender.
+- `/swarm` now opens a multi-pane Overview with task progress, a member roster, background work, a filterable post list and a Markdown reader. Tab moves between panes. Follow, zoom and personal read marks work independently of member notifications.
 
 ### Fixed
 

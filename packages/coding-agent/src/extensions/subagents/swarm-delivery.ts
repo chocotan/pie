@@ -9,6 +9,10 @@ type Review = Pick<NonNullable<SwarmPost["verification"]>, "target" | "workspace
 export class SwarmReview {
 	private started?: Review;
 
+	get target(): string | undefined {
+		return this.started?.target;
+	}
+
 	async begin(target: string, workspace: string, board: SwarmBoard, actor: string, signal?: AbortSignal) {
 		this.started = undefined;
 		const post = currentPosts(board).findLast(
