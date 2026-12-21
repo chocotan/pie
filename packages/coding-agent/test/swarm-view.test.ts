@@ -380,6 +380,80 @@ describe("SwarmView", () => {
 		view.dispose();
 	});
 
+	it("previews five body rows and toggles only the clicked post without changing the board", () => {
+		const { view, snapshot, text, mouse } = setup("board", 38);
+		const first = "one\ntwo\nthree\nfour\nfive";
+		const long = `${first}\nsix`;
+		snapshot.posts = [post(1, first), post(4, long), post(8, "甲\n乙\n丙\n丁\n戊\n己\n庚")];
+		expect(text().match(/▸ Show/g)).toHaveLength(2);
+		expect(text().match(/five/g)).toHaveLength(2);
+		expect(text()).not.toMatch(/six|己|庚/);
+		expect(mouse("Show 1 more line", "move")?.render).toBe(true);
+		expect(mouse("Show 1 more line", "press")?.handled).toBe(true);
+		expect(text()).not.toContain("six");
+		expect(mouse("Show 1 more line")?.handled).toBe(true);
+		expect(text()).toContain("six");
+		expect(text()).not.toContain("己");
+		expect(mouse("甲")?.handled).toBe(true);
+		expect(text()).toContain("庚");
+		expect(text().match(/▾ Collapse/g)).toHaveLength(2);
+		expect(mouse("six")?.handled).toBe(true);
+		expect(text()).not.toContain("six");
+		expect(text()).toContain("庚");
+		expect(snapshot.posts[1].text).toBe(long);
+		view.dispose();
+	});
+
+	it("recounts wrapped CJK rows on resize and respects the configured expand binding", () => {
+		setKeybindings(new KeybindingsManager({ "app.tools.expand": "v" }));
+		const { view, snapshot } = setup("board", 24);
+		snapshot.posts = [post(9, `${"界".repeat(100)}tail`)];
+		const screen = (width: number) => view.render(width).map(stripTerminalSequences);
+		expect(screen(100).join("\n")).not.toContain("Show");
+		const narrow = screen(42);
+		expect(narrow.filter((line) => line.includes("界"))).toHaveLength(5);
+		expect(narrow.join("\n")).toContain("Show 1 more line");
+		expect(narrow.join("\n")).not.toContain("tail");
+		view.handleInput("v");
+		expect(screen(42).join("\n")).toContain("tail");
+		expect(screen(100).join("\n")).not.toContain("Collapse");
+		expect(screen(42).join("\n")).toContain("Collapse");
+		view.handleInput("v");
+		expect(screen(42).join("\n")).not.toContain("tail");
+		view.dispose();
+	});
+
+	it("keeps post links clickable, anchors expanded content and preserves folds across replay and new posts", () => {
+		const { view, snapshot, mouse, text } = setup("board", 16);
+		const report = ["参见 #2, earlier", ...Array.from({ length: 20 }, (_, i) => `result-${i}`)].join("\n");
+		snapshot.posts = [post(2, "original"), post(7, report)];
+		expect(mouse("#2, earlier")?.handled).toBe(true);
+		expect(text()).toContain("› #2 @worker");
+		expect(text()).not.toContain("result-4");
+		expect(mouse("Show 16 more lines")?.handled).toBe(true);
+		expect(text()).toContain("result-4");
+		expect(text()).not.toContain("result-19");
+		snapshot.posts = [...snapshot.posts, post(11, "new tail")];
+		vi.advanceTimersByTime(1000);
+		expect(text()).not.toContain("new tail");
+		expect(mouse("result-4", "wheel", 15)?.handled).toBe(true);
+		expect(text()).toContain("result-19");
+		expect(mouse("Collapse")?.handled).toBe(true);
+		expect(text()).toContain("Show 16 more lines");
+		view.handleInput("#7");
+		view.handleInput("\r");
+		expect(text()).toContain("› #7 @worker");
+		expect(mouse("Show 16 more lines")?.handled).toBe(true);
+		view.handleInput("\x1b[D");
+		expect(text()).toContain("Replay #2");
+		expect(text()).not.toContain("result-");
+		view.handleInput("\x1b[C");
+		expect(text()).toContain("Replay #7");
+		expect(text()).toContain("result-4");
+		expect(text()).not.toContain("new tail");
+		view.dispose();
+	});
+
 	it("jumps to wrapped posts by actual sequence, handles missing floors and resumes following only at the end", () => {
 		const { view, text, snapshot, mouse } = setup("board", 12);
 		snapshot.posts = Array.from({ length: 30 }, (_, i) => post(2 * i + 1, `item-${i}: ${"界".repeat(80)}`));

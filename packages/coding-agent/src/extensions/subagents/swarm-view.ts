@@ -14,6 +14,7 @@ import {
 	type TuiMouseEventResult,
 	truncateToWidth,
 	visibleWidth,
+	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { highlightHover } from "../../modes/interactive/components/hover-style.ts";
 import { keyHint, keyText } from "../../modes/interactive/components/keybinding-hints.ts";
@@ -51,6 +52,8 @@ export interface SwarmSnapshot {
 }
 
 const tabs: SwarmTab[] = ["overview", "board", "members", "graph"];
+const previewLines = 5;
+type PostRange = { seq: number; start: number; end: number };
 type Action = SwarmTab | "close" | "back" | "forward" | "live" | "jump";
 
 function plain(value: string): string {
@@ -152,6 +155,13 @@ export class SwarmView implements Component, Focusable {
 	private readonly timer: NodeJS.Timeout;
 	private readonly body = new Container();
 	private readonly blocks: Text[] = [];
+	private readonly expanded = new Set<number>();
+	private readonly previews = new WeakMap<
+		SwarmPost,
+		{ width: number; text: string; preview: string; hidden: number }
+	>();
+	private readonly foldable: PostRange[] = [];
+	private hoveredPost?: number;
 	private scroll: ScrollView;
 	private tab: SwarmTab;
 	private replay?: number;
@@ -184,6 +194,7 @@ export class SwarmView implements Component, Focusable {
 	}
 
 	private activate(action: Action, digits = ""): void {
+		this.hoveredPost = undefined;
 		this.error = undefined;
 		this.input = undefined;
 		switch (action) {
@@ -229,6 +240,15 @@ export class SwarmView implements Component, Focusable {
 		}
 	}
 
+	private togglePost(post: PostRange): void {
+		if (!this.expanded.delete(post.seq)) this.expanded.add(post.seq);
+		// Keep the start in view instead of following the newly revealed tail.
+		this.selected = post.seq;
+		this.seek = true;
+		this.hoveredPost = undefined;
+		this.tui.requestRender();
+	}
+
 	handleInput(data: string): void {
 		const keys = getKeybindings();
 		const page = Math.max(1, this.scroll.viewportHeight - 1);
@@ -247,6 +267,11 @@ export class SwarmView implements Component, Focusable {
 				const value = this.input.getValue();
 				if (!/^\d{0,16}$/.test(value)) this.input.setValue(value.replace(/\D/g, "").slice(0, 16));
 			}
+		} else if (this.tab === "board" && keys.matches(data, "app.tools.expand")) {
+			const top = this.scroll.scrollTop;
+			const visible = this.foldable.filter((post) => post.end > top && post.start < top + this.visible.length);
+			const post = visible.find((p) => p.seq === this.selected) ?? visible[0];
+			if (post) this.togglePost(post);
 		} else if (keys.matches(data, "tui.input.tab") || keys.matches(data, "app.question.previous")) {
 			const delta = keys.matches(data, "app.question.previous") ? -1 : 1;
 			this.activate(tabs[(tabs.indexOf(this.tab) + delta + tabs.length) % tabs.length]);
@@ -281,11 +306,20 @@ export class SwarmView implements Component, Focusable {
 			return { handled: true };
 		}
 		const action = this.buttons.find((b) => y === b.y && x >= b.x && x < b.x + b.width)?.action;
+		const row = y - this.bodyY;
+		const index = this.scroll.scrollTop + row;
+		const post =
+			this.tab === "board" && row >= 0 && row < this.visible.length && x > 0 && x < event.width - 1
+				? this.foldable.find((p) => index >= p.start && index < p.end)
+				: undefined;
 		if (event.type === "move" || event.type === "leave") {
-			const hover = event.type === "move" && event.button === "none" ? action : undefined;
-			const changed = hover !== this.hovered;
+			const moving = event.type === "move" && event.button === "none";
+			const hover = moving ? action : undefined;
+			const hoverPost = moving ? post?.seq : undefined;
+			const changed = hover !== this.hovered || hoverPost !== this.hoveredPost;
 			this.hovered = hover;
-			return hover || changed ? { handled: true, render: changed } : undefined;
+			this.hoveredPost = hoverPost;
+			return hover || hoverPost || changed ? { handled: true, render: changed } : undefined;
 		}
 		if (event.button !== "left") return undefined;
 		if (this.input && y === this.bodyY + this.scroll.viewportHeight)
@@ -305,6 +339,11 @@ export class SwarmView implements Component, Focusable {
 			this.jump(Number(match[0].slice(1)));
 			return { handled: true };
 		}
+		if (post && event.type === "press") return { handled: true, render: false };
+		if (post && event.type === "click") {
+			this.togglePost(post);
+			return { handled: true, render: true };
+		}
 		return undefined;
 	}
 
@@ -315,8 +354,27 @@ export class SwarmView implements Component, Focusable {
 			return posts.map((post) => {
 				const selected = post.seq === this.selected;
 				const title = theme.fg("accent", `${selected ? "› " : ""}${author(post)}`);
-				const text = stripTerminalSequences(post.text).split("\n").map(replaceControlCharacters).join("\n");
-				return `${selected ? theme.bold(title) : title}  ${theme.fg("dim", plain(post.time))}\n${text}\n`;
+				// Posts are immutable. Rewrap only on resize, not on each live refresh.
+				let body = this.previews.get(post);
+				if (body?.width !== width) {
+					const text = stripTerminalSequences(post.text).split("\n").map(replaceControlCharacters).join("\n");
+					const lines = wrapTextWithAnsi(text, width);
+					body = {
+						width,
+						text,
+						preview: lines.slice(0, previewLines).join("\n"),
+						hidden: lines.length - previewLines,
+					};
+					this.previews.set(post, body);
+				}
+				const header = `${selected ? theme.bold(title) : title}  ${theme.fg("dim", plain(post.time))}`;
+				if (body.hidden <= 0) return `${header}\n${body.text}\n`;
+				const expanded = this.expanded.has(post.seq);
+				const label = expanded
+					? "▾ Collapse"
+					: `▸ Show ${body.hidden} more ${body.hidden === 1 ? "line" : "lines"}`;
+				const toggle = theme.fg("accent", truncateToWidth(label, width, "…"));
+				return `${header}\n${expanded ? body.text : body.preview}\n${this.hoveredPost === post.seq ? highlightHover(toggle) : toggle}\n`;
 			});
 		}
 		const rows = this.tab === "overview" ? overview(snapshot, posts, live, width) : [];
@@ -387,10 +445,20 @@ export class SwarmView implements Component, Focusable {
 		const sections = this.sections(snapshot, posts, inner);
 		if (!sections.length) sections.push(theme.fg("muted", "No posts yet"));
 		this.body.clear();
+		this.foldable.length = 0;
+		let row = 0;
+		let selectedRow = 0;
 		for (const [index, section] of sections.entries()) {
 			this.blocks[index] ??= new Text("", 0, 0);
 			this.blocks[index].setText(section);
 			this.body.addChild(this.blocks[index]);
+			if (this.tab === "board" && posts[index]) {
+				const post = posts[index];
+				const end = row + this.blocks[index].render(inner).length;
+				if (post.seq === this.selected) selectedRow = row;
+				if (this.previews.get(post)!.hidden > 0) this.foldable.push({ seq: post.seq, start: row, end: end - 1 });
+				row = end;
+			}
 		}
 		this.blocks.length = sections.length;
 		const content = this.scroll.render(inner);
@@ -399,14 +467,7 @@ export class SwarmView implements Component, Focusable {
 			this.seek = false;
 			if (this.tab !== "board") this.scroll.scrollToStart();
 			else if (this.selected === undefined) this.scroll.scrollToEnd();
-			else {
-				let row = 0;
-				for (const [i, post] of posts.entries()) {
-					if (post.seq === this.selected) break;
-					row += this.blocks[i].render(inner).length;
-				}
-				this.scroll.scrollTo(row, { disableFollow: true });
-			}
+			else this.scroll.scrollTo(selectedRow, { disableFollow: true });
 		}
 		this.visible = content.slice(this.scroll.scrollTop, this.scroll.scrollTop + capacity);
 		for (let i = 0; i < capacity; i++) lines.push(frame(this.visible[i] ?? ""));
@@ -417,6 +478,7 @@ export class SwarmView implements Component, Focusable {
 			const hints = [
 				keyHint("tui.select.cancel", "close"),
 				keyHint("tui.input.tab", "tabs"),
+				...(this.foldable.length ? [keyHint("app.tools.expand", "expand/collapse")] : []),
 				"#seq jump",
 				`${keyText("tui.editor.cursorLeft")}/${keyText("tui.editor.cursorRight")} replay`,
 				keyHint("tui.editor.cursorLineEnd", "live"),
