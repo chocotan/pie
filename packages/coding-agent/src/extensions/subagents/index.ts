@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
-import { dirname, join, resolve as resolvePath } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import type { AgentMessage, AgentToolResult, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { TUI } from "@earendil-works/pi-tui";
@@ -27,6 +27,14 @@ import { monitorWorkProgress } from "../work-progress.ts";
 import { runAgyAcp } from "./agy-acp.ts";
 import { discoverAgentDefinitions, verifierTools } from "./definitions.ts";
 import { renderSubagentCall, renderSubagentCompletion } from "./renderers.ts";
+import {
+	postActivity,
+	recordActivity,
+	recordMemberState,
+	renderSwarmActivity,
+	renderSwarmNotification,
+	SWARM_ACTIVITY,
+} from "./swarm-activity.ts";
 import { parseMentions, SwarmBoard, type SwarmPost } from "./swarm-board.ts";
 import { SWARM_BUDGET_ENTRY, SwarmBudget } from "./swarm-budget.ts";
 import {
@@ -223,6 +231,8 @@ function resultText(record: SubagentRecord): string {
 export function createSubagentsExtension(options: { agentDir?: string } = {}): ExtensionFactory {
 	return (pi) => {
 		pi.registerMessageRenderer("pie.subagent-completion", renderSubagentCompletion);
+		pi.registerEntryRenderer(SWARM_ACTIVITY, renderSwarmActivity);
+		pi.registerMessageRenderer("pie.swarm-notification", renderSwarmNotification);
 		const agentDir = options.agentDir ?? getAgentDir();
 		const records = new Map<string, SubagentRecord>();
 		const runs = new Map<string, Run>();
@@ -257,7 +267,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			await board.ensureMember("monitor", "worker", "coordinator");
 			if (current === generation && !closing && !stoppingSwarm) {
 				await publish("monitor", text, actor);
-				context?.ui.notify(`${text} /swarm triage`, "warning");
+				if (context?.mode !== "tui") context?.ui.notify(`${text} /swarm triage`, "warning");
 			}
 		};
 		const boardFor = (ctx: ExtensionContext): Promise<SwarmBoard> => {
@@ -314,7 +324,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 					{
 						customType: "pie.swarm-notification",
 						content: post.agent === "monitor" ? `[board] #${post.seq} ${post.text}` : swarmMessage(post),
-						display: true,
+						display: actor.mode !== "tui",
 						details: post,
 					},
 					{ deliverAs: "steer", triggerTurn: true },
@@ -352,7 +362,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			actor: ExtensionToolContext,
 			requestId?: string,
 			channel?: string,
-			delivery?: { verification?: SwarmPost["verification"]; expectedHead?: number },
+			delivery?: { verification?: SwarmPost["verification"]; expectedHead?: number; finalReport?: true },
 		) => {
 			const current = generation;
 			const board = await boardFor(actor);
@@ -372,6 +382,15 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			if (!duplicate && agent !== "monitor") activity();
 			const mentions = parseMentions(post.text);
 			const targets = new Set(board.targets(post));
+			// Auto-posted results share the member's completion row. Retries reuse the original entry.
+			if (!duplicate && !delivery?.finalReport)
+				recordActivity(
+					pi,
+					postActivity(
+						post,
+						[...targets].filter((name) => name !== "monitor"),
+					),
+				);
 			const undelivered = mentions.filter(
 				(name) =>
 					name !== "all" &&
@@ -396,6 +415,14 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 					context?.ui.notify(`Swarm #${post.seq}: ${String(error)}`, "error");
 				}
 			}
+			if (!duplicate && undelivered.length && current === generation && !closing)
+				recordActivity(pi, {
+					action: "undelivered",
+					actor: agent,
+					targets: undelivered,
+					seq: post.seq,
+					text: "Check /swarm triage",
+				});
 			return { post, head: board.head, duplicate, pending, undelivered };
 		};
 		const createBoardTools = (
@@ -534,7 +561,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 						type: "custom_message",
 						customType: "pie.swarm-notification",
 						content: swarmMessage(check.post),
-						display: true,
+						display: ctx.mode !== "tui",
 					},
 				],
 				continue: true,
@@ -693,6 +720,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 						record.finishedAt = Date.now();
 						runs.delete(record.id);
 						save(record);
+						recordMemberState(pi, record);
 						run.resolve();
 						refresh();
 						continue;
@@ -701,6 +729,8 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 					reportTask(record, "in_progress");
 				}
 				run.started = true;
+				// A queued member has not started its current activation yet.
+				if (record.swarm) record.startedAt = Date.now();
 				active++;
 				void run
 					.execute()
@@ -728,11 +758,13 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			if (!run) {
 				if (!record || (record.status !== "waiting" && !(record.swarm && retireFrom)))
 					throw new Error(`Agent is not running: ${id}`);
+				if (record.status === "stopped" && record.stopReason === "Swarm member retired") return;
 				const previouslyWaiting = record.status === "waiting";
 				record.status = "stopped";
 				record.stopReason = "Swarm member retired";
-				record.finishedAt = Date.now();
+				record.finishedAt ??= Date.now();
 				save(record);
+				recordMemberState(pi, record);
 				if (
 					previouslyWaiting &&
 					record.taskId &&
@@ -754,6 +786,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				run.record.finishedAt = Date.now();
 				runs.delete(id);
 				save(run.record);
+				recordMemberState(pi, run.record);
 				reportTask(run.record, "pending");
 				refresh();
 				run.resolve();
@@ -805,6 +838,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				record.finishedAt = Date.now();
 				record.error = interruption;
 				save(record);
+				recordMemberState(pi, record);
 				reportTask(record, "pending");
 			}
 			prune();
@@ -955,6 +989,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			let cwd = ctx.cwd;
 			if ([...allowed].some((name) => !codingToolNames.has(name)))
 				throw new Error("Subagent tools must be parent-provided coding tools; orchestration tools are excluded");
+			const files = swarmName ? new Set<string>() : undefined;
 			const tools: ToolDefinition[] = ctx.tools
 				.filter((tool) => allowed.has(tool.name) && codingToolNames.has(tool.name))
 				.map((tool) => ({
@@ -988,6 +1023,10 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 						// A slash command can be the very first input, before the parent has an assistant turn.
 						const assistantMessage = run.child?.messages.findLast((message) => message.role === "assistant");
 						const outcome = await ctx.executeTool(tool.name, params, { signal, onUpdate, assistantMessage });
+						if (files && !outcome.isError && (tool.name === "write" || tool.name === "edit")) {
+							const path = outcome.toolCall.arguments.path;
+							if (typeof path === "string") files.add(isAbsolute(path) ? relative(cwd, path) : path);
+						}
 						return { ...outcome.result, isError: outcome.isError };
 					},
 				}));
@@ -1037,12 +1076,20 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 						if (closing || runs.get(record.id)?.record !== record)
 							throw new Error("Subagent is no longer active");
 						if (!args.message.trim()) throw new Error("Parent message must not be blank");
-						if (record.swarm) budget.wake("coordinator");
+						if (record.swarm) {
+							budget.wake("coordinator");
+							recordActivity(pi, {
+								action: "handoff",
+								actor: record.swarm,
+								targets: ["coordinator"],
+								text: args.message,
+							});
+						}
 						pi.sendMessage(
 							{
 								customType: "pie.subagent-message",
 								content: `Subagent ${record.id} (${record.swarm ?? record.agent}):\n${args.message}`,
-								display: true,
+								display: !record.swarm || ctx.mode !== "tui",
 								details: {
 									agentId: record.id,
 									agent: record.agent,
@@ -1133,11 +1180,22 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 						run.stall.abort(new Error(observation));
 						const content = `${observation} Inspect it with get_subagent_result (wait: false), then decide whether to steer it, stop it, or continue independent work.\n${JSON.stringify(details)}`;
 						const busy = !ctx.isIdle();
+						if (record.swarm)
+							recordActivity(pi, {
+								action: "stall",
+								actor: record.swarm,
+								text: `No progress for ${idleSeconds}s ${stage} · /swarm triage ${record.swarm}`,
+							});
 						pi.sendMessage(
-							{ customType: "pie.subagent-stalled", content, display: true, details },
+							{
+								customType: "pie.subagent-stalled",
+								content,
+								display: !record.swarm || ctx.mode !== "tui",
+								details,
+							},
 							{ deliverAs: "followUp", triggerTurn: ctx.mode === "tui" || ctx.mode === "rpc" },
 						);
-						if (busy && ctx.hasUI)
+						if (busy && ctx.hasUI && (!record.swarm || ctx.mode !== "tui"))
 							ctx.ui.notify(`Subagent ${id} has shown no progress for ${idleSeconds}s.`, "warning");
 					});
 					const reportProgress = () => {
@@ -1337,6 +1395,13 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 							nudge = swarmBoard.matchingPost(member);
 							if (nudge && prompt !== swarmMessage(nudge)) prompt += `\n\n${swarmMessage(nudge)}`;
 							if (member.wait_since !== undefined) await swarmBoard.clearWait(record.swarm);
+							if (prior)
+								recordActivity(pi, {
+									action: "resumed",
+									actor: record.swarm,
+									seq: nudge?.seq,
+									text: nudge ? undefined : args.prompt,
+								});
 						}
 						controller.signal.throwIfAborted();
 						reportProgress();
@@ -1368,7 +1433,15 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 								run.streaming = event.message;
 							if (event.type === "message_end") run.streaming = undefined;
 							detailUI?.requestRender();
-							if (event.type === "tool_execution_start") record.activeTool = event.toolName;
+							if (event.type === "tool_execution_start") {
+								record.activeTool = event.toolName;
+								if (record.swarm && ["read", "edit", "write", "grep", "find", "ls"].includes(event.toolName)) {
+									// Model arguments at this boundary may still be incomplete. Never include shell commands or file contents.
+									const path: unknown = event.args?.path;
+									if (typeof path === "string")
+										record.activeTool += ` ${isAbsolute(path) ? relative(cwd, path) : path}`;
+								}
+							}
 							if (event.type === "tool_execution_end") {
 								record.activeTool = undefined;
 								const alert = failures?.record(event.toolName, event.isError);
@@ -1538,6 +1611,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 						record.finishedAt = Date.now();
 						run.child = undefined;
 						record.activeTool = undefined;
+						let finalPost: SwarmPost | undefined;
 						if (swarmBoard && record.swarm && record.status !== "waiting") {
 							try {
 								const member = swarmBoard.getMember(record.swarm);
@@ -1552,12 +1626,16 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 									member?.last_post_seq === swarmPostStart &&
 									record.output
 								)
-									await publish(
-										record.swarm,
-										`@coordinator ${record.output.replaceAll("@", "@@")}`,
-										ctx,
-										`final-${record.id}-${usageStart}`,
-									);
+									finalPost = (
+										await publish(
+											record.swarm,
+											`@coordinator ${record.output.replaceAll("@", "@@")}`,
+											ctx,
+											`final-${record.id}-${usageStart}`,
+											undefined,
+											{ finalReport: true },
+										)
+									).post;
 							} catch (error) {
 								record.status = "error";
 								record.error = `Swarm finalization failed: ${String(error)}`;
@@ -1565,6 +1643,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 						}
 						runs.delete(record.id);
 						save(record);
+						recordMemberState(pi, record, files, finalPost);
 						if (record.status !== "waiting")
 							reportTask(record, record.status === "completed" ? "completed" : "pending");
 						refresh();
@@ -1574,7 +1653,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 								{
 									customType: "pie.subagent-completion",
 									content: `Subagent ${record.id} (${record.agent}) ${record.status}.\n${resultText(record)}`,
-									display: true,
+									display: !record.swarm || ctx.mode !== "tui",
 									details: record,
 								},
 								{ triggerTurn: true, deliverAs: "steer" },
@@ -1627,9 +1706,17 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				const { created } = await board.ensureMember(name, "worker", actor);
 				if (!created) throw new Error(`Swarm member name is already used: ${name}`);
 				for (const channel of channels) await board.channel(actor, "subscribe", channel, name);
-				await board.append(actor, `@${name} ${prompt}`, `brief-${id}`, name);
+				const { post } = await board.append(actor, `@${name} ${prompt}`, `brief-${id}`, name);
 				await board.bindMember(name, id);
 				mkdirSync(join(board.directory, "artifacts", name), { recursive: true, mode: 0o700 });
+				recordActivity(pi, {
+					action: "assigned",
+					actor,
+					targets: [name],
+					text: prompt,
+					channel: post.channel,
+					seq: post.seq,
+				});
 			}
 			signal?.throwIfAborted();
 			if (closing || stoppingSwarm || runs.has(id) || activation !== swarmPromise || board.getMember(name)?.killed)
@@ -1644,6 +1731,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			budget: () => budget,
 			objective: () => objective,
 			begin(text) {
+				if (objective !== text) recordActivity(pi, { action: "objective", actor: "coordinator", text });
 				pi.appendEntry(SWARM_OBJECTIVE_ENTRY, text);
 				objective = text;
 			},

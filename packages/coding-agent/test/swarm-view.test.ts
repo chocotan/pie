@@ -154,8 +154,8 @@ describe("SwarmView", () => {
 		const live = text();
 		expect(live).toContain("Goal  Repair the parser output · Check all callers");
 		expect(live).toContain("Inputs · Allow empty strings");
-		expect(live).toContain("@worker · Review empty text · running · #9");
-		expect(live).toContain("@worker · worker · auditor · running");
+		expect(live).toMatch(/@worker\s+● running\s+—\s+t-2 · Review empty text · read · auditor · #main #review\s+#9/);
+		expect(live).toMatch(/Member\s+State\s+Elapsed\s+Task \/ activity/);
 		expect(live).toContain("Channels  main · dev");
 		expect(live).toContain("#main #review");
 		expect(live).not.toMatch(/Narrator|private/);
@@ -238,6 +238,115 @@ describe("SwarmView", () => {
 		expect(text()).not.toContain("Aligned headers");
 		view.dispose();
 	});
+
+	it.each(["dark", "light"])(
+		"shows the live assignment tree, task dependencies and frozen elapsed time in %s mode",
+		(appearance) => {
+			initTheme(appearance);
+			const { view, text, snapshot, mouse } = setup("overview", 40);
+			const now = Date.now();
+			const worker = snapshot.members[0];
+			snapshot.objective = "检查解析与测试";
+			snapshot.members = [
+				{
+					...worker,
+					name: "coordinator",
+					role: "coordinator",
+					taskId: undefined,
+					activeTool: undefined,
+					status: "working",
+				},
+				{
+					...worker,
+					added_by: "coordinator",
+					agent_id: "a",
+					taskId: "12",
+					startedAt: now - 65000,
+					activeTool: "edit parser.ts",
+				},
+				{
+					...worker,
+					name: "test",
+					added_by: "worker",
+					taskId: undefined,
+					startedAt: now - 85000,
+					finishedAt: now - 53000,
+					status: "completed",
+					activeTool: undefined,
+				},
+				{
+					...worker,
+					name: "audit",
+					added_by: "coordinator",
+					taskId: "13",
+					status: "queued",
+					activeTool: undefined,
+					startedAt: now - 200000,
+				},
+			];
+			snapshot.posts = [
+				{ ...post(1, "@worker Original brief", "coordinator"), kind: "brief" },
+				{ ...post(2, "@test 增加边界测试", "worker"), kind: "brief" },
+				post(3, "@worker 已添加测试", "test"),
+				{ ...post(4, "@audit Later assignment", "coordinator"), kind: "brief" },
+			];
+			snapshot.targets = (p) => (p.seq === 3 ? ["worker"] : []);
+			snapshot.work = () => ({
+				tasks: [
+					{
+						id: "12",
+						subject: "修复空格处理",
+						status: "in_progress",
+						description: "private notes",
+						metadata: {},
+						blockedBy: [],
+						owner: "a",
+					},
+					{
+						id: "13",
+						subject: "验收",
+						status: "pending",
+						description: "private notes",
+						metadata: {},
+						blockedBy: ["12"],
+					},
+					{
+						id: "14",
+						subject: "构建发布包",
+						status: "pending",
+						description: "private notes",
+						metadata: {},
+						blockedBy: ["13"],
+					},
+				],
+				items: [],
+			});
+			expect(text()).toContain("Goal  检查解析与测试");
+			expect(text()).toMatch(/@worker\s+● running\s+1m 05s\s+T12 · 修复空格处理 · edit parser.ts/);
+			expect(text()).toMatch(/@test\s+✓ completed\s+32s\s+增加边界测试/);
+			expect(text()).toMatch(/@audit\s+◷ queued\s+—\s+T13 · 验收 · waiting for T12/);
+			expect(text()).toContain("T14 ← T13 构建发布包");
+			expect(text()).not.toContain("private notes");
+			vi.advanceTimersByTime(5000);
+			expect(text()).toContain("1m 10s");
+			expect(text()).toContain("32s");
+			mouse("Graph");
+			const graph = text();
+			expect(graph).toMatch(/╭─ @worker .*● running {2}1m 10s/);
+			expect(graph).toContain("├──▶ │ T12 · 修复空格处理");
+			expect(graph).toContain("│      └──▶ │ 增加边界测试");
+			expect(graph).toContain("@test → @worker ×1  #3");
+			expect(graph).toContain("T13 ← T12");
+			const narrow = view.render(42).map(stripTerminalSequences);
+			expect(narrow.every((line) => visibleWidth(line) <= 42)).toBe(true);
+			expect(narrow.join("\n")).toContain("修复空格处理");
+			view.handleInput("\x1b[D");
+			expect(text()).toContain("Replay #3");
+			expect(text()).not.toMatch(/@audit|Later assignment|edit parser.ts|构建发布包|completed|1m 10s/);
+			expect(text()).toContain("Original brief");
+			view.dispose();
+		},
+	);
 
 	it("uses routed handoffs once per post, skips control and brief entries and replays a stable prefix across tabs", () => {
 		const { view, text, snapshot } = setup("graph");

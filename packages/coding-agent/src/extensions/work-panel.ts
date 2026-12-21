@@ -33,6 +33,12 @@ interface PanelState {
 
 const panels = new WeakMap<ReadonlySessionManager, PanelState>();
 
+/** Read this session's agents and shell jobs even when the floating panel is dismissed. */
+export function sessionWorkItems(manager: ReadonlySessionManager): readonly WorkItem[] {
+	const sources = panels.get(manager)?.sources;
+	return [...(sources?.get("agent") ?? []), ...(sources?.get("shell") ?? [])];
+}
+
 /** Replace one plugin's rows without disturbing the other plugin or reopening a dismissed panel. */
 export function updateWorkPanel(kind: WorkItem["kind"], items: readonly WorkItem[], ctx: ExtensionContext): void {
 	if (!ctx.hasUI || ctx.mode !== "tui") return;

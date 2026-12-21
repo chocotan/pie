@@ -12,7 +12,10 @@ import {
 } from "../../core/extensions/types.ts";
 import { truncateMiddle } from "../../core/tools/truncate.ts";
 import { stripFrontmatter } from "../../utils/frontmatter.ts";
+import { readTaskState, type TaskRecord } from "../tasks/index.ts";
+import { sessionWorkItems } from "../work-panel.ts";
 import type { SubagentRecord } from "./index.ts";
+import { recordActivity } from "./swarm-activity.ts";
 import type { SwarmBoard, SwarmPost } from "./swarm-board.ts";
 import type { SwarmBudget } from "./swarm-budget.ts";
 import { finishSwarm, SwarmReview } from "./swarm-delivery.ts";
@@ -128,6 +131,7 @@ export function swarmMembers(board: SwarmBoard, records: ReadonlyMap<string, Sub
 			workspace_mode: record?.workspaceMode,
 			taskId: record?.taskId,
 			startedAt: record?.startedAt,
+			finishedAt: record?.finishedAt,
 			lastProgressAt: record?.lastProgressAt,
 			activeTool: record?.activeTool,
 			description: record?.description,
@@ -231,6 +235,7 @@ export function swarmTool(pi: ExtensionAPI, controls: Controls, actor = "coordin
 					const desired = `${model.provider}/${model.id}`;
 					if (target === "coordinator") {
 						if (!(await pi.setModel(model))) throw new Error(`Cannot switch to ${desired}`);
+						recordActivity(pi, { action: "model", actor, text: desired });
 						return swarmResult({ member: target, desired_model: desired, applied_model: desired });
 					}
 					const record = binding?.agent_id ? controls.records.get(binding.agent_id) : undefined;
@@ -243,6 +248,12 @@ export function swarmTool(pi: ExtensionAPI, controls: Controls, actor = "coordin
 						throw new Error("Model changes require an idle, resumable Swarm member");
 					record.desiredModel = desired;
 					controls.save(record);
+					recordActivity(pi, {
+						action: "model",
+						actor,
+						targets: actor === target ? undefined : [target],
+						text: `${desired} · next activation`,
+					});
 					return swarmResult({ member: target, desired_model: desired, applied_model: record.model });
 				}
 				case "channel": {
@@ -256,6 +267,12 @@ export function swarmTool(pi: ExtensionAPI, controls: Controls, actor = "coordin
 						name || undefined,
 						args.topic || undefined,
 					);
+					recordActivity(pi, {
+						action: "channel",
+						actor,
+						seq: post.seq,
+						text: [post.text, post.topic].filter(Boolean).join(" · "),
+					});
 					return swarmResult({ post, channels: board.channels() });
 				}
 				case "review": {
@@ -266,7 +283,9 @@ export function swarmTool(pi: ExtensionAPI, controls: Controls, actor = "coordin
 					if (!workspace) throw new Error(`No workspace for ${target}`);
 					if (caller.workspaceMode !== "inherit" && caller.workspace !== workspace)
 						throw new Error("Use an inherit verifier to inspect another workspace");
-					return swarmResult(await review.begin(target, workspace, board, actor, signal));
+					const started = await review.begin(target, workspace, board, actor, signal);
+					recordActivity(pi, { action: "reviewing", actor, targets: [target], seq: started.evidence });
+					return swarmResult(started);
 				}
 				case "verify": {
 					if (caller?.agent !== "verifier") throw new Error("Only a verifier may verify a delivery");
@@ -274,7 +293,14 @@ export function swarmTool(pi: ExtensionAPI, controls: Controls, actor = "coordin
 				}
 				case "plan": {
 					if (!coordinator || !args.plan) throw new Error("Only the coordinator may set a plan");
-					await new SwarmPane(board.directory).writePlan(args.plan);
+					const plan = await new SwarmPane(board.directory).writePlan(args.plan);
+					recordActivity(pi, {
+						action: "plan",
+						actor,
+						text: plan.threads
+							.map((thread) => `${thread.title} · ${thread.tasks.map((name) => `@${name}`).join(", ")}`)
+							.join(" / "),
+					});
 					return swarmResult({ saved: "plan.json" });
 				}
 				case "view": {
@@ -325,12 +351,16 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 			channel: member,
 			member: Type.Optional(member),
 		}),
-		async execute(_id, args, _signal, _update, ctx) {
+		async execute(id, args, signal, update, ctx) {
 			if ((args.action === "subscribe" || args.action === "unsubscribe") && !args.member)
 				throw new Error("Specify the member to subscribe or unsubscribe");
-			const board = await controls.board(ctx);
-			const post = await board.channel("coordinator", args.action, args.channel, args.member);
-			return swarmResult({ post, channels: board.channels() });
+			return management.execute(
+				id,
+				{ action: "channel", op: args.action, channel: args.channel, name: args.member },
+				signal,
+				update,
+				ctx,
+			);
 		},
 	});
 	pi.registerTool({
@@ -427,12 +457,26 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 				return;
 			}
 			const pane = new SwarmPane(board.directory);
+			let leaf: string | null | undefined;
+			let tasks: TaskRecord[] = [];
+			const work = () => {
+				// A timer redraw should not clone the session's task ledger every second.
+				const current = ctx.sessionManager.getLeafId();
+				if (current !== leaf) {
+					tasks = readTaskState(ctx.sessionManager).tasks;
+					leaf = current;
+				}
+				return { tasks, items: sessionWorkItems(ctx.sessionManager) };
+			};
 			const snapshot = () => {
 				const { limits, wakes } = controls.budget().summary;
 				return {
 					pane,
+					work,
 					posts: board.allPosts(),
-					members: swarmMembers(board, controls.records),
+					members: swarmMembers(board, controls.records).map((member) =>
+						member.role === "coordinator" ? { ...member, status: ctx.isIdle() ? "waiting" : "working" } : member,
+					),
 					objective: controls.objective(),
 					targets: board.targets.bind(board),
 					budget: `${wakes}/${limits.wakes} wakes · ${limits.burst} per member in 3 min · @all every ${limits.broadcastSeconds}s`,

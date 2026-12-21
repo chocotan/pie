@@ -254,8 +254,9 @@ export class SwarmPane {
 		};
 	}
 
-	async writePlan(value: unknown): Promise<void> {
+	async writePlan(value: unknown): Promise<Plan> {
 		this.plan = await publish(join(this.directory, "plan.json"), value, parsePlan);
+		return this.plan.value;
 	}
 
 	async writeView(value: unknown, posts: readonly SwarmPost[]): Promise<void> {

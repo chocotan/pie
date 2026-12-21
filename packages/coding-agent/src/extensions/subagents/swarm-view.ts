@@ -17,8 +17,12 @@ import {
 } from "@earendil-works/pi-tui";
 import { highlightHover } from "../../modes/interactive/components/hover-style.ts";
 import { keyHint, keyText } from "../../modes/interactive/components/keybinding-hints.ts";
+import { formatMessageTime } from "../../modes/interactive/components/message-time.ts";
 import { theme } from "../../modes/interactive/theme/theme.ts";
+import type { TaskRecord } from "../tasks/index.ts";
+import type { WorkItem } from "../work-panel.ts";
 import type { SwarmMember, SwarmPost } from "./swarm-board.ts";
+import { teamGraph, teamOverview } from "./swarm-dashboard.ts";
 import type { SwarmPane } from "./swarm-pane.ts";
 
 export type SwarmTab = "overview" | "board" | "members" | "graph";
@@ -32,6 +36,9 @@ export interface SwarmSnapshot {
 		profile?: string;
 		channels?: readonly string[];
 		activeTool?: string;
+		startedAt?: number;
+		finishedAt?: number;
+		issue?: string;
 		description?: string;
 		workspace?: string;
 		taskId?: string;
@@ -40,6 +47,7 @@ export interface SwarmSnapshot {
 	budget: string;
 	objective?: string;
 	pane?: SwarmPane;
+	work?: () => { tasks: readonly TaskRecord[]; items: readonly WorkItem[] };
 }
 
 const tabs: SwarmTab[] = ["overview", "board", "members", "graph"];
@@ -93,17 +101,10 @@ function citations(refs: readonly { seq?: number; member?: string }[]): string {
 }
 
 function overview(snapshot: SwarmSnapshot, posts: readonly SwarmPost[], live: boolean, width: number): string[] {
-	const rows: string[] = [];
 	const pane = snapshot.pane?.snapshot(snapshot.posts);
 	// A plan has no sequence boundary. Showing today's assignments in replay would disclose future work.
-	const plan = live ? pane?.plan : undefined;
+	const rows = live ? teamOverview(snapshot, pane?.plan, width) : [];
 	const head = posts.at(-1)?.seq ?? 0;
-	if (plan) rows.push(`${theme.bold("Goal")}  ${plain(plan.goal.title)} · ${plain(plan.goal.line)}`);
-	if (snapshot.objective) rows.push(`${theme.bold("Objective")}  ${plain(snapshot.objective)}`);
-	if (live) rows.push(`${theme.bold("Budget")}  ${plain(snapshot.budget)}`);
-	const channels = new Set(["main"]);
-	for (const post of posts) if (post.channel) channels.add(post.channel);
-	rows.push(`${theme.bold("Channels")}  ${[...channels].map(plain).join(" · ")}`);
 	const view = pane?.view;
 	if (view && view.as_of_seq <= head) {
 		rows.push(`${theme.bold(`Narrator · as of #${view.as_of_seq}`)}  ${plain(view.headline)}`);
@@ -119,24 +120,6 @@ function overview(snapshot: SwarmSnapshot, posts: readonly SwarmPost[], live: bo
 		for (const item of view.milestones ?? []) rows.push(`Milestone · ${plain(item.text)}  ${citations(item.refs)}`);
 		for (const item of view.risks ?? []) rows.push(`Risk · ${plain(item.text)}  ${citations(item.refs)}`);
 	}
-	if (plan) {
-		const members = new Map(snapshot.members.map((member) => [member.name, member]));
-		rows.push(theme.bold("Threads"));
-		for (const thread of plan.threads) {
-			rows.push(`${theme.fg("accent", plain(thread.title))} · ${plain(thread.goal)}`);
-			for (const name of thread.tasks) {
-				const member = members.get(name);
-				const status = member && memberStatus(member);
-				const task = [
-					`  @${plain(name)}`,
-					plain(plan.tasks[name]),
-					status && plain(status),
-					member?.last_post_seq && `#${member.last_post_seq}`,
-				];
-				rows.push(task.filter(Boolean).join(" · "));
-			}
-		}
-	}
 	const frames = live ? pane?.screenshots : pane?.screenshots.filter((frame) => frame.seq <= head);
 	if (frames?.length) {
 		rows.push(theme.bold(`Screenshots (${frames.length})`));
@@ -145,43 +128,18 @@ function overview(snapshot: SwarmSnapshot, posts: readonly SwarmPost[], live: bo
 			rows.push(`${theme.fg("accent", source)}  ${plain(frame.caption)}\n  ${plain(frame.path)}`);
 		}
 	}
-	rows.push(`\n${theme.bold("Recent posts")} · ${posts.length} total`);
-	for (const post of posts.slice(-5)) {
+	const updates = posts.filter((post) => !post.kind);
+	if (updates.length) rows.push(`\n${theme.bold("Recent posts")} · ${updates.length} total`);
+	for (const post of updates.slice(-5)) {
 		// Only the board tab displays unverified screenshot declarations verbatim.
 		const summary = pane ? post.text.replace(/^[ \t]*Screenshot:.*$/gm, "").trim() : post.text;
 		rows.push(truncateToWidth(`${theme.fg("accent", author(post))}  ${plain(summary)}`, width));
 	}
+	const channels = new Set(["main"]);
+	for (const post of posts) if (post.channel) channels.add(post.channel);
+	rows.push(`${theme.bold("Channels")}  ${[...channels].map(plain).join(" · ")}`);
+	if (live) rows.push(`${theme.bold("Wake limits")}  ${plain(snapshot.budget)}`);
 	return rows;
-}
-
-function graph(snapshot: SwarmSnapshot, posts: readonly SwarmPost[], live: boolean): string[] {
-	const nodes = new Set(live ? snapshot.members.map((member) => member.name) : []);
-	const edges = new Map<string, number[]>();
-	for (const post of posts) {
-		nodes.add(post.agent);
-		if (post.kind) continue;
-		for (const target of new Set(snapshot.targets(post))) {
-			nodes.add(target);
-			const edge = `@${plain(post.agent)} → @${plain(target)}`;
-			const refs = edges.get(edge) ?? [];
-			refs.push(post.seq);
-			edges.set(edge, refs);
-		}
-	}
-	const lines = [
-		theme.bold(`Members (${nodes.size})`),
-		[...nodes]
-			.sort()
-			.map((name) => `@${plain(name)}`)
-			.join("  "),
-	];
-	lines.push(`\n${theme.bold("Handoffs")}`);
-	if (!edges.size) lines.push(theme.fg("muted", "No handoffs yet"));
-	for (const edge of [...edges.keys()].sort()) {
-		const refs = edges.get(edge)!;
-		lines.push(`${theme.fg("accent", edge)} ×${refs.length}  ${refs.map((seq) => `#${seq}`).join(" ")}`);
-	}
-	return lines;
 }
 
 /** Read-only board overlay. The replay boundary is a sequence number, never a clock or array offset. */
@@ -352,7 +310,7 @@ export class SwarmView implements Component, Focusable {
 
 	private sections(snapshot: SwarmSnapshot, posts: readonly SwarmPost[], width: number): string[] {
 		const live = this.replay === undefined;
-		if (this.tab === "graph") return graph(snapshot, posts, live);
+		if (this.tab === "graph") return teamGraph(snapshot, posts, live, width);
 		if (this.tab === "board") {
 			return posts.map((post) => {
 				const selected = post.seq === this.selected;
@@ -363,6 +321,7 @@ export class SwarmView implements Component, Focusable {
 		}
 		const rows = this.tab === "overview" ? overview(snapshot, posts, live, width) : [];
 		if (live) {
+			if (this.tab === "overview") return rows;
 			rows.push(theme.bold(`Members (${snapshot.members.length})`));
 			for (const member of snapshot.members) rows.push(memberLines(member, this.tab === "members"));
 		} else {
@@ -394,8 +353,11 @@ export class SwarmView implements Component, Focusable {
 		if (height >= 7) lines.push(`╭${"─".repeat(inner)}╮`);
 		const last = posts.at(-1);
 		const status = cutoff === undefined ? `Live #${last?.seq ?? 0}` : `Replay #${cutoff}`;
+		const timestamp = last && Date.parse(last.time);
+		const clock =
+			timestamp && Number.isFinite(timestamp) ? `  ${theme.fg("muted", formatMessageTime(timestamp))}` : "";
 		const title = truncateToWidth(
-			`${theme.bold("Swarm")} · ${theme.fg(cutoff === undefined ? "success" : "warning", status)}  ${plain(last?.time ?? "")}`,
+			`${theme.bold("Swarm")} · ${theme.fg(cutoff === undefined ? "success" : "warning", status)}${clock}`,
 			Math.max(0, inner - 4),
 		);
 		lines.push(
@@ -460,6 +422,7 @@ export class SwarmView implements Component, Focusable {
 				keyHint("tui.editor.cursorLineEnd", "live"),
 				`${keyText("tui.select.up")}/${keyText("tui.select.down")} scroll`,
 			];
+			while (hints.length > 1 && visibleWidth(hints.join(" · ")) > inner) hints.pop();
 			lines.push(frame(this.error ? theme.fg("warning", this.error) : hints.join(" · ")));
 		}
 		const range =
