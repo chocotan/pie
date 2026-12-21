@@ -1,10 +1,10 @@
 // Overview and Graph share the same live assignments. Replay derives relationships solely from board events.
-import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { type ThemeColor, theme } from "../../modes/interactive/theme/theme.ts";
 import { elapsed } from "./swarm-activity.ts";
 import type { SwarmPost } from "./swarm-board.ts";
 import type { SwarmPane } from "./swarm-pane.ts";
-import { briefAssignment } from "./swarm-sequence.ts";
+import { briefAssignment, type SwarmReturns } from "./swarm-sequence.ts";
 import type { SwarmSnapshot } from "./swarm-view.ts";
 import { workGraph } from "./swarm-work-graph.ts";
 
@@ -242,7 +242,13 @@ export function teamOverview(snapshot: SwarmSnapshot, plan: Plan, width: number)
 }
 
 /** Keep the event order separate from the current ownership and execution state. */
-export function teamGraph(snapshot: SwarmSnapshot, posts: readonly SwarmPost[], live: boolean, width: number) {
+export function teamGraph(
+	snapshot: SwarmSnapshot,
+	posts: readonly SwarmPost[],
+	live: boolean,
+	width: number,
+	returns?: SwarmReturns,
+) {
 	const { nodes, work } = team(snapshot, posts, live ? snapshot.pane?.snapshot(posts).plan : undefined, live);
 	const rows = [
 		live ? `${theme.bold("Team")}  ${totals(nodes.values())}` : theme.bold("Recorded activity · board events only"),
@@ -259,32 +265,59 @@ export function teamGraph(snapshot: SwarmSnapshot, posts: readonly SwarmPost[], 
 		if (drawn.has(item.name)) return;
 		drawn.add(item.name);
 		const links = children.get(item.name) ?? [];
-		const prefix = root ? "" : last ? "└──▶ " : "├──▶ ";
+		const replies = returns?.get(item.name) ?? [];
+		// Only a return to the assigning member connects back to the tree trunk.
+		const lastBack = root ? -1 : replies.findLastIndex((reply) => reply.to[0] === item.parent);
+		const prefix = root ? "" : last && lastBack < 0 ? "└──▶ " : "├──▶ ";
 		const stem = indent + (root ? "" : last ? "     " : "│    ");
 		const name = theme.fg("accent", theme.bold(`@${plain(item.name)}`));
 		const meta = `${badge(item.state)}${item.time !== "—" ? `  ${theme.fg("muted", item.time)}` : ""}`;
-		const ref = item.ref ? theme.fg("muted", `  #${item.ref}`) : "";
+		const ref = item.ref && item.ref !== replies.at(-1)?.seq ? theme.fg("muted", `  #${item.ref}`) : "";
 		const span = width - visibleWidth(stem);
 		const detail = summary(item);
-		if (span >= 42 && nodes.size <= 7) {
+		const boxed = span >= 42 && nodes.size <= 7;
+		const branch = root ? indent : `${indent}│    `;
+		if (boxed) {
 			const room = Math.max(1, span - visibleWidth(meta + ref) - 8);
 			const title = truncateToWidth(name, room, "…");
 			const line = "─".repeat(Math.max(0, room - visibleWidth(title)));
-			const above = indent + (root ? "" : "│    ");
 			rows.push(
-				`${theme.fg("muted", `${above}╭─ `)}${title} ${theme.fg("muted", line)} ${meta}${ref}${theme.fg("muted", " ─╮")}`,
+				`${theme.fg("muted", `${branch}╭─ `)}${title} ${theme.fg("muted", line)} ${meta}${ref}${theme.fg("muted", " ─╮")}`,
 			);
 			rows.push(`${theme.fg("muted", `${indent}${prefix}│ `)}${pad(detail, span - 4)}${theme.fg("muted", " │")}`);
-			rows.push(theme.fg("muted", `${stem}╰─${links.length ? "┬" : "─"}${"─".repeat(span - 4)}╯`));
 		} else {
 			const first = `${theme.fg("muted", indent + prefix)}${name}  ${meta}`;
 			const moveRef = visibleWidth(first + ref) > width;
 			rows.push(first + (moveRef ? "" : ref));
 			if (detail || moveRef)
 				rows.push(
-					`${theme.fg("muted", stem)}${truncateToWidth(detail, Math.max(1, span - (moveRef ? visibleWidth(ref) : 0)), "…")}${moveRef ? ref : ""}`,
+					`${theme.fg("muted", lastBack < 0 ? stem : branch)}${truncateToWidth(detail, Math.max(1, span - (moveRef ? visibleWidth(ref) : 0)), "…")}${moveRef ? ref : ""}`,
 				);
 		}
+		for (const [index, reply] of replies.entries()) {
+			const target = reply.to[0];
+			const back = !root && target === item.parent;
+			const rail = index < lastBack ? branch : stem;
+			const connector = back
+				? theme.fg("muted", indent) +
+					theme.fg(reply.color, `${last && index === lastBack ? "╰" : "├"}◀┄┄${boxed ? "┄┤ " : " "}`)
+				: theme.fg("muted", `${rail}${boxed ? "│ " : ""}`) + theme.fg(reply.color, "↩ ");
+			const route = `${theme.fg("accent", `#${reply.seq}`)} ${theme.fg(reply.color, reply.label)} → ${theme.bold(`@${plain(target)}`)}`;
+			const available = Math.max(1, width - visibleWidth(connector) - (boxed ? 2 : 0));
+			const lines = wrapTextWithAnsi(route, available);
+			if (reply.text) {
+				if (available - visibleWidth(lines.at(-1)!) < 12) lines.push(reply.text);
+				else lines[lines.length - 1] += `  ${reply.text}`;
+			}
+			const continuation = theme.fg("muted", rail + (boxed ? "│ " : "") + (back ? "" : "  "));
+			for (const [i, line] of lines.entries()) {
+				const body = boxed
+					? `${pad(line, available)}${theme.fg("muted", " │")}`
+					: truncateToWidth(line, available, "…");
+				rows.push((i ? continuation : connector) + body);
+			}
+		}
+		if (boxed) rows.push(theme.fg("muted", `${stem}╰─${links.length ? "┬" : "─"}${"─".repeat(span - 4)}╯`));
 		const next = stem.length + 7 < width - 14 ? `${stem}  ` : "";
 		for (const [index, child] of links.entries()) draw(child, next, index === links.length - 1);
 	}

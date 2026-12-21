@@ -337,7 +337,8 @@ describe("SwarmView", () => {
 			const graph = text();
 			expect(graph).toMatch(/╭─ @worker .*● running {2}1m 10s/);
 			expect(graph).toContain("├──▶ │ T12 · 修复空格处理");
-			expect(graph).toContain("│      └──▶ │ 增加边界测试");
+			expect(graph).toContain("│      ├──▶ │ 增加边界测试");
+			expect(graph).toContain("│      ╰◀┄┄┄┤ #3 Return → @worker  已添加测试");
 			expect(graph).toMatch(/@coordinator\s+@worker\s+@test\s+@audit/);
 			expect(graph).toMatch(/#2\s+│\s+●─+▶\s+│\s+Assign\s+增加边界测试/);
 			expect(graph).toMatch(/#3\s+│\s+◀┄+●\s+│\s+Return\s+已添加测试/);
@@ -345,6 +346,8 @@ describe("SwarmView", () => {
 			const narrow = view.render(42).map(stripTerminalSequences);
 			expect(narrow.every((line) => visibleWidth(line) <= 42)).toBe(true);
 			expect(narrow.join("\n")).toContain("修复空格处理");
+			expect(narrow.join("\n")).toContain("╰◀┄┄ #3 Return → @worker");
+			expect(narrow.join("\n")).toContain("已添加测试");
 			view.handleInput("\x1b[D");
 			expect(text()).toContain("Replay #3");
 			expect(text()).not.toMatch(/@audit|Later assignment|edit parser.ts|构建发布包|completed|1m 10s/);

@@ -47,7 +47,7 @@
 - The right-hand floating widget stack hides automatically when its width exceeds 60% or its full height exceeds 50% of the terminal. It returns when space permits, preserving manually closed panels; detail overlays and other dialogs are unaffected.
 - Background task and subagent completion notifications now show compact, expandable status summaries instead of transport type names and raw JSON.
 - Background task and subagent completion notifications now steer active runs so the parent can adapt its next step, and `steeringMode` defaults to `all` so simultaneous steering messages are delivered in one model request.
-- `/swarm graph` now draws assignments, handoffs, returns and verification reports in one chronological diagram with clickable post numbers and a compact layout for narrow terminals.
+- `/swarm graph` now draws assignments, handoffs, returns and verification reports in one chronological diagram with clickable post numbers and a compact layout for narrow terminals. The team tree below it shows return paths, recipients and report summaries under each sender.
 
 ### Fixed
 

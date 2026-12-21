@@ -162,7 +162,7 @@ export class SwarmView implements Component, Focusable {
 		{ width: number; text: string; preview: string; hidden: number }
 	>();
 	private readonly foldable: PostRange[] = [];
-	private diagram?: { last: SwarmPost; width: number; header: string; rows: string[] };
+	private diagram?: { last: SwarmPost; width: number } & ReturnType<typeof sequenceDiagram>;
 	private hoveredPost?: number;
 	private scroll: ScrollView;
 	private tab: SwarmTab;
@@ -353,16 +353,13 @@ export class SwarmView implements Component, Focusable {
 	private sections(snapshot: SwarmSnapshot, posts: readonly SwarmPost[], width: number): string[] {
 		const live = this.replay === undefined;
 		if (this.tab === "graph") {
-			const team = teamGraph(snapshot, posts, live, width);
 			const last = posts.at(-1);
-			if (!last) {
-				this.diagram = undefined;
-				return team;
-			}
-			// A board prefix is immutable. Reuse its arrows while member clocks tick.
-			if (this.diagram?.last !== last || this.diagram.width !== width)
+			// A board prefix is immutable. Reuse its arrows and return events while member clocks tick.
+			if (!last) this.diagram = undefined;
+			else if (this.diagram?.last !== last || this.diagram.width !== width)
 				this.diagram = { last, width, ...sequenceDiagram(posts, snapshot.targets, width) };
-			return [...this.diagram.rows, ...team];
+			const team = teamGraph(snapshot, posts, live, width, this.diagram?.returns);
+			return this.diagram ? [...this.diagram.rows, ...team] : team;
 		}
 		if (this.tab === "board") {
 			return posts.map((post) => {
