@@ -1,22 +1,47 @@
-#!/usr/bin/env bash
-# Packs a signed Pi.app into a DMG (ERNDL-1375) as p2-mac does: HFS+ (an APFS image of the same app compresses to
-# more than twice the size), LZMA-compressed (ULMO), with a link to /Applications; signed when an identity is given.
-# Notarizing and stapling it are CI's (ERNDL-1089). A DMG above 100 MB (decision 5 of ERNDL-1375) fails it.
+#!/bin/bash
+# Packs a signed Pi Roam.app into build/dist/Pi-Roam.dmg: HFS+ (APFS compresses to more than twice the size), lzfse
+# (ULFO) rather than LZMA (ULMO), since Gatekeeper's first check and the move to Applications decompress every file:
+# ULMO saves 14 MB but makes each take close to a minute instead of seconds. Signed with the identity of
+# scripts/release-env.sh, or unsigned without one; the app goes in as it is, never signed again. Notarizing and stapling
+# the DMG are CI's. The image is built in a scratch folder and moved into place only once every check passed, so a
+# failed run leaves no DMG.
 #
-#   ./scripts/dmg.sh <Pi.app> [identity]   → build/dist/Pi.dmg
+#   ./scripts/dmg.sh <Pi Roam.app>   → build/dist/Pi-Roam.dmg
 set -euo pipefail
-app="$(cd "${1:?usage: dmg.sh <Pi.app> [identity]}" && pwd)"
+unset CDPATH
+[ $# = 1 ] || {
+	echo "usage: dmg.sh <Pi Roam.app> (the identity: scripts/release-env.sh)" >&2
+	exit 1
+}
+app="$(cd "$1" && pwd)"
 cd "$(dirname "$0")/.."
-identity="${2:--}"
-staging=build/dmg
-dmg=build/dist/Pi.dmg
-rm -rf "$staging" "$dmg"
-mkdir -p "$staging" build/dist
-ditto "$app" "$staging/Pi.app"
-ln -s /Applications "$staging/Applications"
-hdiutil create -quiet -volname Pi -srcfolder "$staging" -fs HFS+ -format ULMO -ov "$dmg"
-rm -rf "$staging"
-if [ "$identity" != "-" ]; then codesign --force --sign "$identity" --timestamp "$dmg"; fi
-bytes="$(stat -f %z "$dmg")"
+source scripts/release-env.sh
+load_release_env || exit 1
+resolved="$(release_identity)" || exit 1
+identity="${resolved%% *}"
+bundle_id="$(sed -n 's/^PRODUCT_BUNDLE_IDENTIFIER = //p' Config/App.xcconfig)"
+fail() {
+	echo "dmg: $*" >&2
+	exit 1
+}
+dmg=build/dist/Pi-Roam.dmg
+rm -f "$dmg"
+mkdir -p build/dist
+# Beside build/dist, on its volume, so the last step is a rename.
+work="$(mktemp -d build/dmg-XXXXXX)"
+trap 'rm -rf "$work"' EXIT
+ditto "$app" "$work/stage/Pi Roam.app"
+# The copy that goes into the image, verified as it is (scripts/bounded: a stalled volume fails the run).
+scripts/bounded 600 codesign --verify --deep --strict "$work/stage/Pi Roam.app" ||
+	fail "$app is not validly signed (scripts/sign-app.sh)"
+ln -s /Applications "$work/stage/Applications"
+# Not -quiet: that hides hdiutil's own error too, and a failed create then fails the job without a word (2026-12-16).
+scripts/bounded 900 hdiutil create -volname "Pi Roam" -srcfolder "$work/stage" -fs HFS+ -format ULFO "$work/Pi-Roam.dmg"
+# With an identity the signature asks Apple's timestamp service.
+if [ "$identity" != "-" ]; then
+	scripts/bounded 300 codesign --force --sign "$identity" --timestamp --identifier "$bundle_id.dmg" "$work/Pi-Roam.dmg"
+fi
+bytes="$(stat -f %z "$work/Pi-Roam.dmg")"
+[ "$bytes" -le 150000000 ] || fail "the DMG is $bytes bytes, above the 150 MB limit"
+mv "$work/Pi-Roam.dmg" "$dmg"
 echo "$dmg: $bytes bytes"
-[ "$bytes" -le 100000000 ] || { echo "dmg: $dmg is above the 100 MB limit (ERNDL-1375)" >&2; exit 1; }

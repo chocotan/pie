@@ -1,90 +1,94 @@
-// The session's own view (`p4.transcript.session`, target §21): the main conversation's transcript above its composer,
-// no header. It opens where no app draws the session (`?view=p4.transcript.session`, a Super Admin tab, a session
-// outside Coding); inside the coding app the app draws its own frame from the same parts and the plugins'
-// `SessionParts`, which this view doesn't show (no header items, no side pane: `useSessionSide()` is `undefined` here).
-// A reader who may write (Send) gets the composer and quotes an answer into it; one who may not gets neither, whichever
-// composer `Components` has (as the coding app's frame). What shows a session marks it read, never the transcript: the
-// view writes the reader's `ReadAt` with the newest answer the transcript reports shown (`onShown`), as target §20's
-// frame does.
+// The session's own view (`pi.transcript.session`, target §21): the main conversation's transcript and composer.
+// It opens where no app draws the session; the coding app draws its own frame from the same parts, with the plugins'
+// `SessionParts` (a subagent's tab among them), which this view doesn't show: it opens no subagent. What shows a session
+// marks it read, never the transcript: the view writes the reader's `ReadAt` with the newest answer its transcript
+// reports shown, as target §20's frame does. Showing it holds the session's presence (`SessionPresence`): the reader is
+// here.
 
+import { Notice } from "@earendil-works/elanor-react";
+import { sessionOf } from "@earendil-works/p4/v1";
+import { AgentConversation, SessionPresence } from "@earendil-works/p4/v1/sessions";
 import {
-	AgentConversation,
-	type EpochMs,
-	MAIN_CONVERSATION,
-	MyMarks,
-	type SessionId,
-	sessionOf,
-	withTicks,
-} from "@earendil-works/p4/v1";
-import { useAction, useHeld, useLive, type WorkspaceViewProps } from "@earendil-works/p4/v1/web";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type ComposerHandle, SessionComposer, Transcript } from "./contract.web.ts";
-import { markRead } from "./mark-read.ts";
+	ErrorLine,
+	NotAvailable,
+	type RouteShape,
+	useHeld,
+	usePreHold,
+	type WorkspaceViewProps,
+} from "@earendil-works/p4/v1/web";
+import {
+	MainConversationOf,
+	type MainConversationTold,
+	NOT_TOLD,
+	SessionPlaceCommands,
+} from "@earendil-works/p4/v1/web/sessions";
+import { useEffect, useRef, useState } from "react";
+import { preHoldSessionComposer } from "./composer-ahead.ts";
+import { AttachDrop, SessionComposer, type SessionComposerHandle, Transcript, TranscriptDock } from "./contract.web.ts";
+import { useMarkRead } from "./mark-read.ts";
 import styles from "./session-view.module.css";
-import { Notice } from "./stand-ins/notice.tsx";
+
+/** A hold reading no member. */
+const NO_READ = [] as const;
 
 /**
- * A session's own view: its main conversation and the composer. The page keeps a view it showed when it shows another
- * workspace in it, so what the view holds for a session (the newest answer reported, a write's refusal) starts over
- * with the workspace (Astra, recheck of dd8ebf53b: a refusal answering the session left showed on the one gone to).
+ * A session's own view: its main conversation and the composer. Its host keys it by the session, so what it keeps for
+ * one (the newest answer reported, a write's refusal) never shows for another.
  */
-export function SessionScreen(props: WorkspaceViewProps) {
-	return <SessionContents key={props.workspace} {...props} />;
-}
-
-/** The view's contents for one session (see `SessionScreen`). */
-function SessionContents({ workspace }: WorkspaceViewProps) {
+export function SessionScreen({ workspace }: WorkspaceViewProps<readonly [], undefined>) {
 	// The view of the session workspace kind: its workspace is a session.
 	const session = sessionOf(workspace);
-	const composer = useRef<ComposerHandle>(null);
-	// The same reference the transcript and the composer hold (`useHeld`): Send gives the composer, so the Quote.
-	const live = useLive(useHeld(AgentConversation, { session, conversation: MAIN_CONVERSATION }));
-	const writes = withTicks(live, "send") !== undefined;
+	const composer = useRef<SessionComposerHandle>(null);
+	// The session's main conversation (its summary's `main`: the transcript loads until the session's hold answers it)
+	// and its agent thing's refusal, told by `MainConversationOf` (which renders for the session's row facts, so this view
+	// doesn't): a switch of the session's tree moves it, and the view draws the new one.
+	const [{ main, agent }, setTold] = useState<MainConversationTold>(NOT_TOLD);
+	// The same object the transcript and the composer hold (`useHeld`): Send gives the composer, so the Quote.
+	const feed = useHeld(AgentConversation, main === undefined ? undefined : { session, conversation: main }, NO_READ);
+	// The composer mounts once the feed's Send is known, a round trip later: what it reads first is asked for now.
+	const preHold = usePreHold();
+	useEffect(() => {
+		if (main !== undefined) preHoldSessionComposer(preHold, session, main);
+	}, [preHold, session, main]);
+	const writes = feed.kind === "ready" && feed.held.can.send !== undefined;
 	const { onShown, error } = useMarkRead(session);
+	// Showing the session is being here (target §9, "Who is here"): the reader counts in its presence while it shows.
+	useHeld(SessionPresence, { session }, NO_READ);
 	return (
-		<div className={styles.view} data-transcript-session={session}>
-			{error === undefined ? null : <Notice notice={{ kind: "state", text: error }} />}
-			<Transcript
-				session={session}
-				conversation={MAIN_CONVERSATION}
-				onShown={onShown}
-				onQuote={writes ? (quote) => composer.current?.quote(quote) : undefined}
-			/>
-			{/* Whichever composer `Components` has, only for a reader who may write: a swapped one gates nothing itself. */}
-			{writes ? <SessionComposer session={session} conversation={MAIN_CONVERSATION} ref={composer} /> : null}
-		</div>
+		<AttachDrop to={composer}>
+			<div className={styles.view} data-transcript-session={session}>
+				{error === undefined ? null : (
+					<Notice.Root className={styles.notice} data-notice="warning" semantic="warning">
+						<Notice.Icon />
+						<Notice.Title>{error}</Notice.Title>
+					</Notice.Root>
+				)}
+				<MainConversationOf onTold={setTold} session={session} />
+				{/* The session's agent thing refused or failed: no main conversation to show, said so. */}
+				{agent?.kind === "failed" ? <ErrorLine text={agent.error} /> : null}
+				{agent?.kind === "unavailable" ? <NotAvailable /> : null}
+				<Transcript
+					conversation={main}
+					session={session}
+					onShown={onShown}
+					onQuote={writes ? (quote) => composer.current?.quote(quote) : undefined}
+					onPickModel={writes ? () => composer.current?.pickModel() : undefined}
+				/>
+				<TranscriptDock>
+					{/* Whichever composer `Components` has, only for a reader who may write: a swapped one gates nothing
+					itself. Keyed by its conversation: what one composer showed (a pick, a refusal) never shows in another's. */}
+					{writes && main !== undefined ? (
+						<SessionComposer conversation={main} key={main} ref={composer} session={session} />
+					) : null}
+				</TranscriptDock>
+				<SessionPlaceCommands session={session} />
+			</div>
+		</AttachDrop>
 	);
 }
 
-/**
- * The reader's read mark on `session` from what the transcript shows: the newest answer reported (`onShown`) is
- * written (`markRead`) once the reader's `MyMarks` is held (a report before then is kept, not lost); a refusal other
- * than for being lower is the view's `error`.
- */
-function useMarkRead(session: SessionId): {
-	readonly onShown: (answeredAt: EpochMs) => void;
-	readonly error: string | undefined;
-} {
-	const marks = useHeld(MyMarks, {});
-	const action = useAction();
-	// The newest answer reported, with the session it was reported for (the view may show another one since).
-	const [shown, setShown] = useState<{ readonly session: SessionId; readonly answeredAt: EpochMs }>();
-	const onShown = useCallback(
-		(answeredAt: EpochMs) =>
-			setShown((before) =>
-				before?.session === session && before.answeredAt >= answeredAt ? before : { session, answeredAt },
-			),
-		[session],
-	);
-	// `run` may be a new function each render (the error text's); read through a ref, so only a new report or the
-	// marks' arrival writes.
-	const run = useRef(action.run);
-	useLayoutEffect(() => {
-		run.current = action.run;
-	});
-	useEffect(() => {
-		if (marks === undefined || shown?.session !== session) return;
-		run.current((ctx) => markRead(marks, session, shown.answeredAt, ctx));
-	}, [marks, shown, session]);
-	return { onShown, error: action.error };
-}
+/** The view's piece: none. An address of an older version naming a subagent's (`~c/<conversation>`) shows the session. */
+export const sessionRoute: RouteShape<undefined> = {
+	parse: () => ({ value: undefined, inner: [] }),
+	format: () => [],
+};

@@ -1,25 +1,38 @@
-// The coding tools' switches (target §3, §18, §20 "Override here"): one switch per tool the kind knows
-// (`CODING_TOOLS`), on unless switched off. The kind's Settings part (`CodingToolsSettings`: shown to a Read holder; a
-// switch flipped by an Edit holder switches its tool at once, as every switch in Settings does, and only its tool
-// (`switchTool`: another person's flip meanwhile stays), unless shown read-only, as a thing from above is; the kind has
-// no view, so opening one shows its Settings face with it) and its make form (`CodingToolsMake`: the sheet's name, then
-// the switches starting from the thing it overrides, Override here, else all on; its submit hands them on). One column,
-// desktop and phone alike.
+// The coding tools' switches and values (target §3, §18, §20 "Override here"): the kind's Settings part and its make
+// form: a switch per tool, then Agents pick their own tools (`manage`). A flip switches only its switch (`switchTool`)
+// and a pick changes only its value (`configure`), so another person's change meanwhile stays. One column, desktop and
+// phone alike.
 
-import { Button, SelectionControlAndLabel, Stack, Switch, Text } from "@earendil-works/elanor-react";
-import { type ThingId, withTicks } from "@earendil-works/p4/v1";
+import { Stack } from "@earendil-works/elanor-react";
+import type { ThingId } from "@earendil-works/p4/v1";
+import { MANAGE } from "@earendil-works/p4/v1/harness";
 import {
+	CheckRow,
+	ErrorLine,
 	type MakeProps,
 	type OverriddenStart,
-	type ReadOf,
+	RowHeading,
+	RowList,
+	RowNote,
+	SwitchRow,
 	type ThingSettingsProps,
 	useAction,
+	useMakeState,
 	useMessages,
 	useOverriddenStart,
 	useWatch,
 } from "@earendil-works/p4/v1/web";
+import { LimitRow, type LimitRowProps, ManageRow } from "@earendil-works/p4/v1/web/harness";
 import { useState } from "react";
-import { CODING_TOOLS, type CodingTool, CodingToolsKind } from "./contract.ts";
+import {
+	CODING_TOOLS,
+	type CodingSwitch,
+	type CodingTool,
+	CodingToolsKind,
+	type CodingValues,
+	DEFAULT_MAX_BYTES,
+	DEFAULT_MAX_LINES,
+} from "./contract.ts";
 import { messages } from "./messages.ts";
 
 /** Each tool's label, by its name. */
@@ -31,122 +44,215 @@ const LABELS = {
 } as const satisfies Record<CodingTool, string>;
 
 /** What the make form hands over. */
-type Props = MakeProps<{ readonly disabled: CodingTool[] }>;
+type Props = MakeProps<{ readonly disabled: CodingSwitch[]; readonly maxLines: number; readonly maxBytes: number }>;
 
-/** Nothing switched off: every tool on. */
-const ALL_ON: readonly CodingTool[] = [];
+/** The switches and values, as the form edits them. */
+type Fields = CodingValues & { readonly disabled: readonly CodingSwitch[] };
+
+/** The kind's first values: every tool on, Durable's limits. */
+const FIRST: Fields = { disabled: [], maxLines: DEFAULT_MAX_LINES, maxBytes: DEFAULT_MAX_BYTES };
+
+/** The line limits offered. */
+const LINES = [500, 1_000, 2_000, 5_000, 10_000] as const;
+
+/** The byte limits offered, in bytes. */
+const BYTES = [25 * 1024, 50 * 1024, 100 * 1024, 200 * 1024, 500 * 1024] as const;
 
 /**
- * The make form: the switches starting from the thing it overrides when given (Override here: a place turning one more
- * tool off keeps the ones above off), else all on; the sheet's name first, its submit hands the switches on.
+ * The make form: the switches and values starting from the thing it overrides when given (Override here: a place
+ * turning one more tool off keeps the ones above off), else all on with Durable's limits.
  */
 export function CodingToolsMake({ overrides, ...props }: Props) {
-	return overrides === undefined ? <MakeForm {...props} start={ALL_ON} /> : <FromThing {...props} thing={overrides} />;
+	return overrides === undefined ? <MakeForm {...props} start={FIRST} /> : <FromThing {...props} thing={overrides} />;
 }
 
 /**
- * The make form starting from `thing`'s switches (the coding tools it overrides), as `useOverriddenStart` keeps them:
- * the first read, also once they can't be read any more, or every tool on where they can't be read from the start.
+ * The make form starting from `thing`'s switches and values (the coding tools it overrides), as `useOverriddenStart`
+ * keeps them: the first read, also once they can't be read any more, or the first values where they can't be read from
+ * the start.
  */
 function FromThing({ thing, ...props }: Props & { readonly thing: ThingId }) {
-	const { start, source } = useOverriddenStart(CodingToolsKind, props.workspace, thing, useOff, ALL_ON);
+	const { start, source } = useOverriddenStart(
+		CodingToolsKind,
+		props.workspace,
+		thing,
+		READ,
+		(data): Fields => ({ disabled: data.disabled, maxLines: data.maxLines, maxBytes: data.maxBytes }),
+		FIRST,
+	);
 	return start === undefined ? null : <MakeForm {...props} source={source} start={start} />;
 }
 
-/** The tools switched off, as Read gives them. */
-const useOff = (read: ReadOf<typeof CodingToolsKind> | undefined) => useWatch(read?.disabled);
+/** What the form starts from: the tools switched off and the values. */
+const READ = ["disabled", "maxLines", "maxBytes"] as const;
 
 /**
- * The make form over the switches `start`: the name first, the switches, the submit; `source` says how the hold of the
- * thing it overrides stands now (`ready`, or `denied`: the form keeps its first read, or starts all on), for a page
- * test.
+ * The make form over `start`: the note, the switches and the values, each change telling the frame; `source` says how
+ * the hold of the thing it overrides stands now (`ready`, or `unavailable`: the form keeps its first read, or starts
+ * with the first values), for a page test.
  */
 function MakeForm({
-	name,
-	submit,
 	blocked,
-	onReady,
+	onState,
+	prefill,
 	start,
 	source,
-}: Props & { readonly start: readonly CodingTool[]; readonly source?: OverriddenStart<unknown>["source"] }) {
-	const [off, setOff] = useState(start);
+}: Props & { readonly start: Fields; readonly source?: OverriddenStart<unknown>["source"] }) {
+	const { t } = useMessages(messages);
+	// A Make request's suggestions over where the form starts: each field it gives.
+	const [fields, setFields] = useState<Fields>(prefill === undefined ? start : { ...start, ...prefill });
+	useMakeState(
+		onState,
+		() => ({
+			kind: "ready",
+			input: { disabled: [...fields.disabled], maxLines: fields.maxLines, maxBytes: fields.maxBytes },
+		}),
+		[fields],
+	);
 	return (
-		<Stack data-tools-override-source={source} gap="small">
-			{name}
-			<ToolSwitches off={off} onSwitch={(tool, on) => setOff(switched(off, tool, on))} />
-			<div>
-				<Button
-					data-tools-make-next
-					disabled={blocked}
-					onClick={() => onReady({ disabled: [...off] })}
-					type="button"
-				>
-					{submit}
-				</Button>
-			</div>
-		</Stack>
+		<div data-tools-override-source={source}>
+			<RowNote>{t("toolsNote")}</RowNote>
+			<ToolSwitches
+				off={fields.disabled}
+				onSwitch={
+					blocked
+						? undefined
+						: (tool, on) => setFields({ ...fields, disabled: switched(fields.disabled, tool, on) })
+				}
+				row={CheckRow}
+			/>
+			<ToolLimits
+				lines={{ pending: blocked, onPick: (maxLines) => setFields({ ...fields, maxLines }) }}
+				bytes={{ pending: blocked, onPick: (maxBytes) => setFields({ ...fields, maxBytes }) }}
+				values={fields}
+			/>
+		</div>
 	);
 }
 
 /**
- * The Settings part: the switches, shown to a reader (Read) and switched by a caller with Edit, unless the screen
- * showing them writes elsewhere (`readOnly`: shown from above).
+ * The Settings part: the switches and values, shown to a reader (Read) and changed by a caller with Edit, unless the
+ * screen showing them writes elsewhere (`readOnly`: shown from above).
  */
-export function CodingToolsSettings({ ref, readOnly }: ThingSettingsProps<typeof CodingToolsKind>) {
-	const off = useWatch(withTicks(ref, "read")?.disabled);
-	const edit = readOnly ? undefined : withTicks(ref, "edit");
-	const action = useAction();
-	if (off === undefined) return null;
+export function CodingToolsSettings({ held, readOnly }: ThingSettingsProps<typeof CodingToolsKind>) {
+	const off = useWatch(held.can.read?.disabled);
+	const maxLines = useWatch(held.can.read?.maxLines);
+	const maxBytes = useWatch(held.can.read?.maxBytes);
+	const edit = readOnly ? undefined : held.can.edit;
+	// Each write touches only its own field, so saves of different limits and tool flips can proceed together.
+	const action = useAction(held);
+	const lines = useAction(held);
+	const bytes = useAction(held);
+	const { t } = useMessages(messages);
+	if (off === undefined || maxLines === undefined || maxBytes === undefined) return null;
+	const editing = edit === undefined || action.pending ? undefined : edit;
 	return (
-		<Stack aria-busy={action.pending} data-tools-settings gap="xSmall">
+		<Stack aria-busy={action.pending || lines.pending || bytes.pending} data-tools-settings gap="xxSmall">
+			<RowNote>{t("toolsNote")}</RowNote>
 			<ToolSwitches
 				off={off}
-				// One flip at a time on this page; each flips only its own tool in the store's commit (`switchTool`), so
-				// two people flipping different switches at once both hold.
 				onSwitch={
-					edit === undefined || action.pending
+					editing === undefined
 						? undefined
-						: (tool, on) => action.run((ctx) => edit.switchTool({ tool, on }, ctx))
+						: (tool, on) => action.run((ctx) => editing.switchTool({ tool, on }, ctx))
 				}
 			/>
-			{action.error === undefined ? null : <Text role="alert">{action.error}</Text>}
+			<ErrorLine text={action.error} />
+			<ToolLimits
+				lines={{
+					pending: lines.pending,
+					error: lines.error,
+					onPick:
+						edit === undefined ? undefined : (maxLines) => lines.run((ctx) => edit.configure({ maxLines }, ctx)),
+				}}
+				bytes={{
+					pending: bytes.pending,
+					error: bytes.error,
+					onPick:
+						edit === undefined ? undefined : (maxBytes) => bytes.run((ctx) => edit.configure({ maxBytes }, ctx)),
+				}}
+				values={{ maxLines, maxBytes }}
+			/>
 		</Stack>
 	);
 }
 
-/** `off` with `tool` switched on or off. */
-function switched(off: readonly CodingTool[], tool: CodingTool, on: boolean): CodingTool[] {
+/** `off` with switch `tool` switched on or off. */
+function switched(off: readonly CodingSwitch[], tool: CodingSwitch, on: boolean): CodingSwitch[] {
 	return on ? off.filter((name) => name !== tool) : [...off, tool];
 }
 
-/** One switch per tool the kind knows, on unless in `off`; read-only without `onSwitch`. */
+/** One row per tool, then `manage`'s. A make form stages checkboxes and Settings switches tools immediately. */
 function ToolSwitches({
 	off,
 	onSwitch,
+	row: Row = SwitchRow,
 }: {
-	readonly off: readonly CodingTool[];
-	readonly onSwitch: ((tool: CodingTool, on: boolean) => void) | undefined;
+	readonly off: readonly CodingSwitch[];
+	readonly onSwitch: ((tool: CodingSwitch, on: boolean) => void) | undefined;
+	readonly row?: typeof CheckRow;
 }) {
 	const { t } = useMessages(messages);
 	return (
-		<Stack data-tools-switches gap="small">
+		<RowList data={{ "data-tools-switches": "" }}>
 			{CODING_TOOLS.map((tool) => (
-				<SelectionControlAndLabel
-					control={
-						<Switch.Root
-							checked={!off.includes(tool)}
-							data-tools-switch={tool}
-							disabled={onSwitch === undefined}
-							onCheckedChange={(on) => onSwitch?.(tool, on)}
-						>
-							<Switch.Thumb />
-						</Switch.Root>
-					}
+				<Row
+					checked={!off.includes(tool)}
+					data={{ "data-tools-switch": tool }}
+					description={tool === "bash" ? t("toolBashLine") : undefined}
 					key={tool}
-				>
-					{t(LABELS[tool])}
-				</SelectionControlAndLabel>
+					label={t(LABELS[tool])}
+					onChange={onSwitch === undefined ? undefined : (on) => onSwitch(tool, on)}
+				/>
 			))}
-		</Stack>
+			<ManageRow off={off} onSwitch={onSwitch === undefined ? undefined : (on) => onSwitch(MANAGE, on)} row={Row} />
+		</RowList>
+	);
+}
+
+/** Each limit saves independently. The make form edits both in its draft. */
+type LimitEdit = Pick<LimitRowProps, "pending" | "onPick"> & { readonly error?: string };
+
+function ToolLimits({
+	values,
+	lines,
+	bytes,
+}: {
+	readonly values: CodingValues;
+	readonly lines: LimitEdit;
+	readonly bytes: LimitEdit;
+}) {
+	const { t } = useMessages(messages);
+	return (
+		<>
+			<RowHeading>{t("outputLimits")}</RowHeading>
+			<RowList data={{ "data-tools-limits": "" }}>
+				<LimitRow
+					data={{ "data-tools-limit": "lines" }}
+					pending={lines.pending}
+					format={(lines) => t("lines", lines)}
+					label={t("maxLines")}
+					onPick={lines.onPick}
+					presets={LINES}
+					value={values.maxLines}
+				/>
+				{lines.error === undefined ? null : (
+					<li>
+						<ErrorLine text={lines.error} />
+					</li>
+				)}
+				<LimitRow
+					data={{ "data-tools-limit": "bytes" }}
+					pending={bytes.pending}
+					format={(bytes) => t("kilobytes", bytes / 1024)}
+					label={t("maxBytes")}
+					onPick={bytes.onPick}
+					presets={BYTES}
+					value={values.maxBytes}
+				/>
+			</RowList>
+			<ErrorLine text={bytes.error} />
+			<RowNote>{t("limitsNote")}</RowNote>
+		</>
 	);
 }

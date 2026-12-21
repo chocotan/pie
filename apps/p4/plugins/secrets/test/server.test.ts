@@ -15,27 +15,26 @@ import {
 	type PluginFacet,
 	until,
 } from "@earendil-works/p4/v1";
-import { OneThing, type ServerRuntime as Runtime, Secrets, ServerRuntime } from "@earendil-works/p4/v1/server";
-import { ids } from "@earendil-works/p4/v1/testing";
-import { eventually, within } from "../../../test/until.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
-import { refused } from "../../things/test/kind-server.ts";
-import { Board } from "../../things/test/kinds.ts";
-import { type World, world } from "../../things/test/world.ts";
+import { OneThing, type ServerRuntime as Runtime, ServerRuntime } from "@earendil-works/p4/v1/server";
+import { ids, refused, standInConfig, thingsStore, within } from "@earendil-works/p4/v1/testing";
+import { Board } from "../../../test/things/kinds.ts";
+import { type World, world } from "../../../test/things/world.ts";
+import { eventually } from "../../../test/until.ts";
+import { Secrets } from "../contract.server.ts";
 import { FileVaultKind } from "../contract.ts";
 import { EncryptedValueStore } from "../encrypted-value-store.ts";
-import { FileVaultCustodian, fileVaultKeyPath } from "../file-vault.ts";
+import { FileVaults, fileVaultKeyPath } from "../file-vault.ts";
 import { messages } from "../messages.ts";
 import { secretsPlugin } from "../plugin.ts";
 import secretsServer from "../server.ts";
 import { SECRET_KEY_BYTES } from "../vault-backends.ts";
 
-const SECRETS: PluginFacet<P4Principal> = { name: "p4.secrets", facet: secretsServer };
+const SECRETS: PluginFacet<P4Principal> = { name: "pi.secrets", facet: secretsServer };
 const BY = { kind: "plugin", plugin: ids.plugin("test.maker") } as const;
 
 function runtime(dataDir: () => string): PluginFacet<P4Principal> {
 	return {
-		name: "p4.server",
+		name: "pi.server",
 		facet: defineFacet((host) =>
 			host.serve(ServerRuntime, {
 				compose: () =>
@@ -44,6 +43,7 @@ function runtime(dataDir: () => string): PluginFacet<P4Principal> {
 							return dataDir();
 						},
 						machine: { user: "ann", hostname: "test" },
+						config: standInConfig(),
 					}) as unknown as Runtime,
 			}),
 		),
@@ -78,9 +78,9 @@ describe("the secrets server facet", () => {
 		assert.ok(keyFile.isFile());
 		assert.equal(keyFile.mode & 0o7777, 0o600);
 
-		const custodian = new FileVaultCustodian(() => dataDir);
+		const custodian = new FileVaults(() => dataDir);
 		// The committed vault's custodian supplies the required encryption-key size in caller-owned memory.
-		const active = await values.custody({}, context);
+		const { primaryVault: active } = await values.vaultSelection({}, context);
 		assert.ok(active !== null, "the committed vault has no registered fingerprint");
 		assert.equal(active.vault, vault);
 		const key = await custodian.loadKey(active.vault, active.fingerprint, context);
@@ -91,17 +91,17 @@ describe("the secrets server facet", () => {
 		}
 	});
 
-	it("reuses published custody when a crash interrupts the vault Thing make", async (t) => {
-		const root = await mkdtemp(join(tmpdir(), "p4-secrets-custody-make-"));
+	it("reuses published vault selection when a crash interrupts the vault Thing make", async (t) => {
+		const root = await mkdtemp(join(tmpdir(), "p4-secrets-selection-make-"));
 		t.after(() => rm(root, { recursive: true, force: true }));
 		const dataDir = join(root, "data");
 		await mkdir(dataDir, { mode: 0o700 });
 		const path = join(root, "original.sqlite");
 		const crashed = join(root, "crashed.sqlite");
 		const base = runtime(() => dataDir);
-		// Initialize the Things store before observing the next host's custody publication.
+		// Initialize the Things store before observing the next host's vault selection publication.
 		const initial = await world(context, [base], { at: path });
-		await initial.host.get(ThingsStore, {}, context);
+		await thingsStore(initial.host, context);
 		await initial.close(context);
 
 		const published = Promise.withResolvers<void>();
@@ -110,15 +110,15 @@ describe("the secrets server facet", () => {
 			exec.call(this, sql);
 			if (sql !== "COMMIT") return;
 			using database = new DatabaseSync(path, { readOnly: true });
-			const custody = database
+			const selection = database
 				.prepare(
-					"SELECT 1 FROM chord_documents WHERE owner = 'p4.secrets.encrypted-value-store' AND kind = 'p4.secrets.vault-custody'",
+					"SELECT 1 FROM chord_documents WHERE owner = 'pi.secrets.encrypted-value-store' AND kind = 'pi.secrets.vault-custody'",
 				)
 				.get();
-			if (custody === undefined) return;
+			if (selection === undefined) return;
 			gate.mock.restore();
 			assert.equal(
-				database.prepare('SELECT 1 FROM "p4.things.store:p4.things.things" WHERE kind = ?').get(FileVaultKind.name),
+				database.prepare('SELECT 1 FROM "pi.things.store:pi.things.things" WHERE kind = ?').get(FileVaultKind.name),
 				undefined,
 			);
 			database.exec(`VACUUM INTO '${crashed.replaceAll("'", "''")}'`);
@@ -129,7 +129,10 @@ describe("the secrets server facet", () => {
 		const one = await running.host.get(OneThing, { kind: FileVaultKind.name }, context);
 		await published.promise;
 		const original = await until(one.thing, (thing) => thing !== "", within("the original vault Thing", context));
-		const active = await (await running.host.get(EncryptedValueStore, {}, context)).custody({}, context);
+		const { primaryVault: active } = await (await running.host.get(EncryptedValueStore, {}, context)).vaultSelection(
+			{},
+			context,
+		);
 		assert.ok(active !== null);
 		assert.equal(active.vault, original);
 		await running.close(context);
@@ -140,10 +143,10 @@ describe("the secrets server facet", () => {
 			const seeded = await until(one.thing, (thing) => thing !== "", within("the reseeded vault Thing", context));
 			assert.notEqual(seeded, original, "the snapshot already contained the original vault Thing");
 			const values = await next.host.get(EncryptedValueStore, {}, context);
-			assert.deepEqual(await values.custody({}, context), active);
-			const things = await next.host.get(ThingsStore, {}, context);
+			assert.deepEqual((await values.vaultSelection({}, context)).primaryVault, active);
+			const things = await thingsStore(next.host, context);
 			const thing = await things.make(
-				{ kind: Board.name, workspace: await things.pi({}, context), name: "Owner", input: {}, by: BY },
+				{ kind: Board.name, workspace: things.pi, name: "Owner", input: {}, by: BY },
 				context,
 			);
 			const secrets = await next.host.get(Secrets, {}, context);
@@ -169,8 +172,8 @@ describe("the secrets server facet", () => {
 		const running = await testWorld(t, () => dataDir);
 		const one = await running.host.get(OneThing, { kind: FileVaultKind.name }, context);
 		const vault = await until(one.thing, (thing) => thing !== "", within("the file vault", context));
-		const things = await running.host.get(ThingsStore, {}, context);
-		const pi = (await things.workspaces.children.page({ parent: ids.workspace("") }, 1, context)).items[0]!.workspace;
+		const things = await thingsStore(running.host, context);
+		const pi = things.pi;
 		// A kind's one thing is a fixed thing of Pi: nothing removes or deletes it, server code included.
 		await refused(things.remove({ workspace: pi, thing: vault }, context), "invalid", "fixedStays");
 		assert.equal(one.thing.value, vault);
@@ -207,8 +210,8 @@ describe("the secrets server facet", () => {
 		one.release();
 		assert.equal(running.rows("things").filter((row) => row.kind === FileVaultKind.name).length, 0);
 
-		const things = await running.host.get(ThingsStore, {}, context);
-		const pi = (await things.workspaces.children.page({ parent: ids.workspace("") }, 1, context)).items[0]!.workspace;
+		const things = await thingsStore(running.host, context);
+		const pi = things.pi;
 		const thing = await things.make({ kind: Board.name, workspace: pi, name: "Thing", input: {}, by: BY }, context);
 		const secrets = await running.host.get(Secrets, {}, context);
 		await assert.rejects(secrets.put({ thing, value: Uint8Array.of(1) }, context), (error: unknown) => {

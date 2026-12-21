@@ -2,10 +2,17 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryModelsStore } from "@earendil-works/pi-ai";
+import {
+	DEFAULT_RADIUS_GATEWAY,
+	getRadiusAllModelsFromConfig,
+	getRadiusModelsFromConfig,
+} from "@earendil-works/pi-ai/providers/radius-config";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
-import { RADIUS_PROVIDER_ID } from "../src/core/radius.ts";
+import { getRadiusCreditPool, RADIUS_PROVIDER_ID } from "../src/core/radius.ts";
+import { createAgentSession } from "../src/core/sdk.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
 import { allowNetwork } from "./test-network-env.ts";
 
 function radiusOAuthCredential(gatewayBaseUrl: string) {
@@ -49,20 +56,40 @@ afterEach(() => {
 });
 
 describe("Radius provider", () => {
-	it("restores the legacy credential catalog without network access", async () => {
-		const runtime = await ModelRuntime.create({
-			credentials: AuthStorage.inMemory({
-				[RADIUS_PROVIDER_ID]: radiusOAuthCredential("https://radius.example.com/v1"),
-			}),
+	it("does not restore the catalog of a credential from before the gateway was recorded; the network refresh fetches it", async () => {
+		// The catalog a pre-ModelsStore credential carries names no gateway, so it is discarded.
+		const credentials = AuthStorage.inMemory({
+			[RADIUS_PROVIDER_ID]: radiusOAuthCredential("https://radius.example.com/v1"),
+		});
+		const offline = await ModelRuntime.create({
+			credentials,
 			modelsStore: new InMemoryModelsStore(),
 			modelsPath: null,
 			allowModelNetwork: false,
 		});
 
-		const model = runtime.getModel(RADIUS_PROVIDER_ID, "auto");
-		expect(model).toMatchObject({ api: "pi-messages", baseUrl: "https://radius.example.com/v1" });
-		expect(runtime.getProvider(RADIUS_PROVIDER_ID)?.name).toBe("Radius");
-		expect(runtime.hasConfiguredAuth(RADIUS_PROVIDER_ID)).toBe(true);
+		expect(offline.getModel(RADIUS_PROVIDER_ID, "auto")).toBeUndefined();
+		expect(offline.getProvider(RADIUS_PROVIDER_ID)?.name).toBe("Radius");
+		expect(offline.hasConfiguredAuth(RADIUS_PROVIDER_ID)).toBe(true);
+
+		vi.spyOn(globalThis, "fetch").mockImplementation(
+			async () =>
+				new Response(JSON.stringify(radiusConfig("https://radius.example.com/v1")), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				}),
+		);
+		const online = await ModelRuntime.create({
+			credentials,
+			modelsStore: new InMemoryModelsStore(),
+			modelsPath: null,
+			allowModelNetwork: true,
+		});
+
+		expect(online.getModel(RADIUS_PROVIDER_ID, "auto")).toMatchObject({
+			api: "pi-messages",
+			baseUrl: "https://radius.example.com/v1",
+		});
 	});
 
 	it("fetches and stores the catalog for configured Radius auth", async () => {
@@ -99,11 +126,23 @@ describe("Radius provider", () => {
 
 	it("does not refresh catalogs over the network by default", async () => {
 		const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected catalog fetch"));
+		const modelsStore = new InMemoryModelsStore();
+		await modelsStore.write(RADIUS_PROVIDER_ID, {
+			models: getRadiusAllModelsFromConfig(RADIUS_PROVIDER_ID, radiusConfig("https://radius.example.com/v1")),
+			checkedAt: Date.now(),
+			source: DEFAULT_RADIUS_GATEWAY,
+		});
 		const runtime = await ModelRuntime.create({
 			credentials: AuthStorage.inMemory({
-				[RADIUS_PROVIDER_ID]: radiusOAuthCredential("https://radius.example.com/v1"),
+				[RADIUS_PROVIDER_ID]: {
+					type: "oauth",
+					access: "access-token",
+					refresh: "refresh-token",
+					expires: Date.now() + 60 * 60 * 1000,
+					gateway: DEFAULT_RADIUS_GATEWAY,
+				},
 			}),
-			modelsStore: new InMemoryModelsStore(),
+			modelsStore,
 			modelsPath: null,
 		});
 
@@ -122,6 +161,46 @@ describe("Radius provider", () => {
 
 		expect(runtime.getAvailableSnapshot().filter((model) => model.provider === RADIUS_PROVIDER_ID)).toEqual([]);
 		expect(fetchSpy.mock.calls.some(([url]) => String(url).includes("radius.pi.dev/v1/config"))).toBe(false);
+	});
+
+	it("warns once per switch from membership to PAYG on the same Radius model", async () => {
+		const [model] = getRadiusModelsFromConfig(RADIUS_PROVIDER_ID, radiusConfig("https://radius.example.com/v1"));
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir: tempDir,
+			model,
+			sessionManager: SessionManager.inMemory(tempDir),
+		});
+		try {
+			const notify = vi.spyOn(session.extensionRunner.getUIContext(), "notify");
+			const respond = session.agent.onResponse!;
+			const plan = { status: 200, headers: { "x-radius-credit-pool": "plan" } };
+			const payg = { status: 200, headers: { "x-radius-credit-pool": "payg" } };
+
+			await respond(payg, model);
+			await respond(plan, model);
+			await respond(payg, { ...model, id: "another-model" });
+			await respond(payg, model);
+			await respond(plan, model);
+			await respond(payg, { ...model, provider: "radius-dev" });
+			await respond(plan, model);
+			await respond({ ...payg, status: 502 }, model);
+			expect(notify).not.toHaveBeenCalled();
+
+			await respond(payg, model);
+			expect(notify).toHaveBeenCalledExactlyOnceWith(
+				"Your Radius membership credits have been used up. This model is now using pay-as-you-go credits.",
+				"warning",
+			);
+			await respond(payg, model);
+			expect(notify).toHaveBeenCalledTimes(1);
+
+			await respond(plan, model);
+			await respond(payg, model);
+			expect(notify).toHaveBeenCalledTimes(2);
+		} finally {
+			session.dispose();
+		}
 	});
 
 	it("supports custom Radius gateways from models.json", async () => {
@@ -154,6 +233,23 @@ describe("Radius provider", () => {
 			baseUrl: "http://localhost:8788/v1",
 		});
 		expect(runtime.getProvider("radius-dev")?.name).toBe("Radius (dev)");
+
+		const model = runtime.getModel("radius-dev", "auto")!;
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir: tempDir,
+			modelRuntime: runtime,
+			model,
+			sessionManager: SessionManager.inMemory(tempDir),
+		});
+		try {
+			const response = { status: 200, headers: { "x-radius-credit-pool": "payg" } };
+			await session.agent.onResponse!(response, model);
+			expect(getRadiusCreditPool(session, model)).toBe("payg");
+			expect(getRadiusCreditPool(session, { ...model, provider: RADIUS_PROVIDER_ID })).toBeUndefined();
+		} finally {
+			session.dispose();
+		}
 	});
 
 	it("requires baseUrl for custom Radius gateways", async () => {

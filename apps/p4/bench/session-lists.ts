@@ -7,7 +7,7 @@
 //   level carry the new mark, and the session has left the active sessions;
 // - `markOf` over the project's level of 500 rows (a render pass of the rail's expanded project), and what a pass
 //   allocates (over 10,000 passes a reading, as `allocatedPerCall` asks).
-// Run from apps/p4 with Node 26, through heavy.sh bench:
+// Run from apps/p4 with Node 26, on an otherwise idle machine:
 //   node --conditions=source --disable-warning=ExperimentalWarning bench/session-lists.ts
 
 import {
@@ -16,7 +16,6 @@ import {
 	type EpochMs,
 	MyMarks,
 	type P4Principal,
-	ReadAt,
 	SelectionList,
 	type SelectionRowKey,
 	type SessionId,
@@ -24,12 +23,14 @@ import {
 	Workspace,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
+import { ReadAt } from "@earendil-works/p4/v1/sessions";
 import { ids } from "@earendil-works/p4/v1/testing";
-import { OwnAgent, type Report } from "../plugins/sessions/contract.ts";
-import { markOf } from "../plugins/sessions/status.ts";
+import { markOf } from "@earendil-works/p4/v1/web/sessions";
+import { OwnAgent, type Report } from "../plugins/sessions/own.ts";
 import { ActiveSessions, LISTS, ProjectSessions } from "../plugins/sessions/test/lists-plugin.ts";
 import { sessionsServer } from "../plugins/sessions/test/sessions.ts";
-import { BY } from "../plugins/things/test/kind-server.ts";
+import { BY } from "../test/things/kind-server.ts";
+import { TestArea } from "../test/things/kinds.ts";
 import { benchResults } from "./support/result.ts";
 
 const results = benchResults("session-lists");
@@ -42,16 +43,16 @@ const PERSONS = 50;
 const PASSES = 10_000;
 
 const s = await sessionsServer(context, [LISTS], "none");
-const plain = (parent: WorkspaceId, name: string) =>
-	s.n.things.makeWorkspace({ kind: ids.kind("p4.things.plain"), workspace: parent, name, input: {}, by: BY }, context);
-const team = await plain(s.n.pi, "Team");
+const area = (parent: WorkspaceId, name: string) =>
+	s.n.things.makeWorkspace({ kind: TestArea.name, workspace: parent, name, input: {}, by: BY }, context);
+const team = await area(s.n.pi, "Team");
 const persons: P4Principal[] = [];
 for (let i = 0; i < PERSONS; i++) persons.push(await s.n.person(`p${i}`, team));
-const project = await plain(team, "p0");
+const project = await area(team, "p0");
 const level: SessionId[] = [];
 for (let i = 0; i < LEVEL; i++) level.push(ids.session(await s.session(`s${String(i).padStart(4, "0")}`, {}, project)));
 for (let p = 1; p <= OTHERS; p++) {
-	const other = await plain(team, `p${p}`);
+	const other = await area(team, `p${p}`);
 	for (let i = 0; i < SMALL; i++) await s.session(`p${p}-s${i}`, {}, other);
 }
 
@@ -70,6 +71,7 @@ async function answer(session: SessionId, at: EpochMs): Promise<void> {
 		lastMessageAt: at,
 		answeredAt: at,
 		wakeAt: null,
+		active: false,
 	};
 	await s.n.host.root(
 		async (ctx) => void (await (await ctx.get(OwnAgent, { session })).report(report, ctx)),

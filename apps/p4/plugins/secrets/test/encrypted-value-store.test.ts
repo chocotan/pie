@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
+import { NodeSqliteDatabase, openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import {
 	BACKGROUND_CONTEXT as context,
 	createHost,
@@ -20,12 +20,13 @@ import {
 	type ThingId,
 } from "@earendil-works/p4/v1";
 import { ids } from "@earendil-works/p4/v1/testing";
+import { pages, recorded } from "../../../test/things/plans.ts";
 import { EncryptedValueStore, serveEncryptedValueStore } from "../encrypted-value-store.ts";
 import { messages } from "../messages.ts";
 import { secretsPlugin } from "../plugin.ts";
 
 const STORE_PLUGIN: PluginFacet<P4Principal> = {
-	name: "p4.secrets",
+	name: "pi.secrets",
 	facet: defineFacet((host) => serveEncryptedValueStore(host)),
 };
 
@@ -93,7 +94,10 @@ async function temporaryStore(t: TestContext) {
 }
 
 async function openValues(path: string) {
-	const store = await openStore(sqliteBackend(await openNodeSqliteDatabase(path)), context);
+	return serveValues(await openStore(sqliteBackend(await openNodeSqliteDatabase(path)), context));
+}
+
+async function serveValues(store: Awaited<ReturnType<typeof openStore>>) {
 	const host = createHost<P4Principal>({
 		address: Server(),
 		principal: { kind: "server" },
@@ -121,9 +125,28 @@ async function current(values: Reference<typeof EncryptedValueStore>, expected: 
 }
 
 describe("the encrypted value store", () => {
+	it("pages the inventory by token without selecting ciphertext or sorting", async () => {
+		const recording = recorded(/pi\.secrets\.encrypted-values/);
+		const store = await openStore(sqliteBackend(new NodeSqliteDatabase(recording.database)), context);
+		const { values, close } = await serveValues(store);
+		try {
+			await values.registerKey({ vault: FIRST.vault, fingerprint: "a".repeat(64) }, context);
+			await values.insert({ row: FIRST }, context);
+			await values.insert({ row: { ...SECOND, token: "next" } }, context);
+			for (const read of pages(values.bindings.all, {})) {
+				const plans = await recording.plansOf(read);
+				assert.ok(plans.every((steps) => steps.every((step) => !step.includes("TEMP B-TREE"))));
+				for (const sql of recording.reads) assert.doesNotMatch(sql, /\b(?:ciphertext|nonce|tag)\b/);
+			}
+		} finally {
+			await close();
+		}
+	});
+
 	it("keeps one row scoped to its exact token and thing", async (t) => {
 		const world = await openValues(await temporaryStore(t));
 		try {
+			await world.values.registerKey({ vault: FIRST.vault, fingerprint: "a".repeat(64) }, context);
 			assert.deepEqual(await world.values.insert({ row: FIRST }, context), { kind: "inserted" });
 			assert.deepEqual(await world.values.insert({ row: SECOND }, context), { kind: "collision" });
 			await current(world.values, FIRST);
@@ -151,6 +174,7 @@ describe("the encrypted value store", () => {
 	it("replaces the complete row and discards only the exact association", async (t) => {
 		const world = await openValues(await temporaryStore(t));
 		try {
+			await world.values.registerKey({ vault: FIRST.vault, fingerprint: "a".repeat(64) }, context);
 			await world.values.insert({ row: FIRST }, context);
 			await world.values.replace({ row: SECOND }, context);
 			await current(world.values, SECOND);
@@ -158,9 +182,9 @@ describe("the encrypted value store", () => {
 				world.values.replace({ row: { ...SECOND, thing: ids.thing("another-thing") } }, context),
 				"access-denied",
 			);
-			await refused(
-				world.values.replace({ row: { ...SECOND, vault: ids.thing("another-vault") } }, context),
-				"access-denied",
+			assert.equal(
+				await world.values.replace({ row: { ...SECOND, vault: ids.thing("another-vault") } }, context),
+				false,
 			);
 			await world.values.discard({ ...association(SECOND), thing: ids.thing("another-thing") }, context);
 			await current(world.values, SECOND);
@@ -172,12 +196,32 @@ describe("the encrypted value store", () => {
 		}
 	});
 
+	it("never discards a destination row from an earlier source snapshot", async (t) => {
+		const world = await openValues(await temporaryStore(t));
+		const { values } = world;
+		try {
+			await values.registerKey({ vault: FIRST.vault, fingerprint: "a".repeat(64) }, context);
+			await values.insert({ row: FIRST }, context);
+			const vault = ids.thing("destination");
+			await values.advance({ kind: "prepare", vault }, context);
+			await values.advance({ kind: "verify", target: { vault, fingerprint: "b".repeat(64) } }, context);
+			await values.advance({ kind: "switch" }, context);
+			await values.remove(association(FIRST), context);
+			const fresh = { ...SECOND, vault };
+			assert.deepEqual(await values.insert({ row: fresh }, context), { kind: "inserted" });
+			await values.discard({ ...association(FIRST), vault: FIRST.vault }, context);
+			await current(values, fresh);
+		} finally {
+			await world.close();
+		}
+	});
+
 	it("keeps ciphertext and the immutable active vault across a restart", async (t) => {
 		const path = await temporaryStore(t);
 		const first = await openValues(path);
 		const key = { vault: FIRST.vault, fingerprint: "a".repeat(64) };
 		try {
-			assert.equal(await first.values.custody({}, context), null);
+			assert.equal((await first.values.vaultSelection({}, context)).primaryVault, null);
 			await first.values.registerKey(key, context);
 			await first.values.insert({ row: FIRST }, context);
 		} finally {
@@ -193,7 +237,7 @@ describe("the encrypted value store", () => {
 				restarted.values.registerKey({ ...key, vault: ids.thing("another-vault") }, context),
 				"key-missing",
 			);
-			assert.deepEqual(await restarted.values.custody({}, context), key);
+			assert.deepEqual((await restarted.values.vaultSelection({}, context)).primaryVault, key);
 		} finally {
 			await restarted.close();
 		}

@@ -1,9 +1,11 @@
 // Tests of the web surface's server side (slice 11 §1), through the app kit: the base bundle (content-hashed, served
 // forever, rebuilt at each start), plugin scripts as registered scripts and one combined file, `WebScripts` updated by
-// a rollout, the page through the app's template with the baseline's CSP, signed in unless public.
+// a rollout, the page through the app's template with the baseline's CSP, signed in unless public; the base an ES
+// module after the plugins' script, its shared chunks preloaded, its lazy chunks served forever.
 
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { brotliDecompressSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT as context } from "../../../src/context/index.ts";
 import { hostKind } from "../../../src/contracts/index.ts";
@@ -68,7 +70,9 @@ function urlsOf(html: string): string[] {
 
 describe("the base bundle and the page", () => {
 	it("serves the page with the bootstrap, the scripts and the stylesheets; the files forever", async () => {
-		const { app, port } = await webApp({ plugins: { notes: WEB_PLUGIN } });
+		// A base of several kilobytes, so its script is worth compressing.
+		const main = await entry(`globalThis.started = true;\nglobalThis.filler = "${"chord ".repeat(1024)}";\n`);
+		const { app, port } = await webApp({ plugins: { notes: WEB_PLUGIN }, main });
 		const headers = await owner(app);
 		const answer = await send(port, "GET", "/", { headers });
 		expect(answer.status).toBe(200);
@@ -96,6 +100,39 @@ describe("the base bundle and the page", () => {
 		expect(base.headers["content-type"]).toBe("text/javascript; charset=utf-8");
 		expect(base.body.toString()).toContain("globalThis.started=!0");
 		expect((await send(port, "GET", urls[0]!, { headers })).body.toString()).toContain("--brand:");
+		// A client that accepts Brotli gets the same script compressed.
+		const compressed = await send(port, "GET", urls[3]!, { headers: { ...headers, "accept-encoding": "gzip, br" } });
+		expect(compressed.headers["content-encoding"]).toBe("br");
+		expect(compressed.headers.vary).toBe("Accept-Encoding");
+		expect(brotliDecompressSync(compressed.body).toString()).toBe(base.body.toString());
+		await app.close(context);
+	});
+
+	it("loads the base as a module after the plugins' script, preloads its shared chunk, serves its chunks forever", async () => {
+		const main = await entry(
+			'import { shared } from "./shared.ts";\nglobalThis.load = () => [shared, import("./lazy.ts")];\n',
+		);
+		await writeFile(join(main, "..", "shared.ts"), "export const shared = { made: Math.random() };\n");
+		await writeFile(
+			join(main, "..", "lazy.ts"),
+			'import { shared } from "./shared.ts";\nexport const lazy = shared;\n',
+		);
+		const { app, port } = await webApp({ main, plugins: { notes: WEB_PLUGIN } });
+		const headers = await owner(app);
+		const html = (await send(port, "GET", "/", { headers })).body.toString();
+		const shared = /<link rel="modulepreload" href="(\/_chord\/web\/lazy\/chunk\.[A-Z0-9]+\.js)">/.exec(html)![1]!;
+		expect(html.indexOf("modulepreload")).toBeLessThan(html.indexOf("<script defer"));
+		expect(html).toMatch(
+			/<script defer src="\/_chord\/web\/plugins\.[0-9a-f]{16}\.js"><\/script>\n<script type="module" src="\/_chord\/web\/base\.[0-9a-f]{16}\.js"><\/script>/,
+		);
+		const base = (await send(port, "GET", `/_chord/web/base.${app.web!.base}.js`, { headers })).body.toString();
+		const lazy = /import\("(\/_chord\/web\/lazy\/lazy\.[A-Z0-9]+\.js)"\)/.exec(base)![1]!;
+		for (const url of [shared, lazy]) {
+			const file = await send(port, "GET", url, { headers });
+			expect(file.status).toBe(200);
+			expect(file.headers["content-type"]).toBe("text/javascript; charset=utf-8");
+			expect(file.headers["cache-control"]).toBe("private, max-age=31536000, immutable");
+		}
 		await app.close(context);
 	});
 
@@ -277,7 +314,10 @@ describe("a rollout publishes only what changed (ERNDL-1064)", () => {
 		// Nothing pushed: the surface's current-scripts object is never fetched (Opus).
 		const gets = vi.spyOn(app.host, "get");
 		for (let round = 0; round < 5; round++) {
-			await edit(app, root, plugin("a"));
+			// A comment at the end of the facet's file: the plugin is dirty and rebuilt, its output the same (a save of the
+			// same bytes alone marks nothing).
+			const files = plugin("a");
+			await edit(app, root, { ...files, "web.ts": `${files["web.ts"]}\n// round ${round}\n` });
 			expect(webReport(await app.applyChanges(context))).toEqual({
 				plugins: { added: [], changed: [], removed: [] },
 				failed: [],
@@ -409,12 +449,13 @@ describe("an app serving the surface itself (routes: false)", () => {
 			expect(assets).toEqual({
 				bootstrap: pageBootstrap(base!, set),
 				script: `/_chord/web/base.${base}.js`,
+				preload: [],
 				plugins: set.combined,
 				styles: [`/_chord/web/base.${base}.css`],
 			});
-			const file = await web.file(set.combined);
+			const file = await web.file(set.combined, null);
 			expect(file.kind).toBe("bytes");
-			expect((await web.file("/_chord/web/none.js")).kind).toBe("error");
+			expect((await web.file("/_chord/web/none.js", null)).kind).toBe("error");
 			scripts.release();
 		} finally {
 			await http.close(context);

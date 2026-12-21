@@ -15,26 +15,31 @@ Each key under `providers` is a provider ID. A built-in provider ID changes that
 | `name` | string |  | Display name. |
 | `baseUrl` | string |  | API base URL. Also applies to the provider's built-in models. |
 | `apiKey` | string |  | Literal key, "$NAME" environment interpolation, or "!command" output. |
-| `api` | string |  | API for the provider's models, such as "openai-completions", "openai-responses", "anthropic-messages", or "google-generative-ai". |
+| `api` | string |  | API for the provider's chat models, such as "openai-completions", "openai-responses", "anthropic-messages", or "google-generative-ai". |
 | `oauth` | `"radius"` |  | OAuth login flow. Requires baseUrl. |
 | `headers` | object |  | Request headers. Values resolve like apiKey. |
 | `compat` | [object](#compatibility) |  | Provider and model compatibility overrides. |
 | `authHeader` | boolean | `false` | Whether to send the resolved API key as Authorization: Bearer. |
 | `models` | [`object[]`](#models) |  |  |
 | `modelOverrides` | [object](#model-overrides) |  |  |
+| `imageModelOverrides` | [object](#image-model-overrides) |  |  |
+| `classifierModelOverrides` | [object](#classifier-model-overrides) |  |  |
 
 ## Models
 
-Each `models` entry adds a model to the provider. An entry whose `id` matches an existing model replaces it.
+Each `models` entry adds a model to the provider. `type` says what the model is for: `"chat"` (the default) for conversations, `"image"` for image generation, `"classifier"` for decision models. An entry whose `type` and `id` match an existing model replaces it; a chat model and a decision model may share an `id`.
+
+The provider `api` applies to chat models. Image and decision models set `api` themselves, unless they replace the provider's model of the same type and `id`, whose `api` they keep. A built-in API of another model type is rejected.
+
+### Chat models
 
 | Field | Type | Default | Description |
 |---|---|---|---|
+| `type` | `"chat"` | `"chat"` | A chat model. |
 | `id` | string |  | Required. Model ID sent to the API. |
 | `name` | string |  | Display name, also matched by --model patterns. |
 | `api` | string |  | Overrides the provider api. |
 | `baseUrl` | string |  | Overrides the provider baseUrl. |
-| `reasoning` | boolean | `false` | Whether the model supports thinking. |
-| `thinkingLevelMap` | object |  | Provider value sent for each thinking level. A string is sent to the provider; null hides the level. Levels left out use the provider's default value for off through high; xhigh and max are opt-in and only offered when mapped to a string. |
 | `input` | `("text" \| "image")[]` | `["text"]` |  |
 | `inputLimits` | [object](#input-limits) |  |  |
 | `cost` | object |  |  |
@@ -49,17 +54,72 @@ Each `models` entry adds a model to the provider. An entry whose `id` matches an
 | `cost.tiers[].output` | number |  | Required. Output cost in USD per million tokens. |
 | `cost.tiers[].cacheRead` | number |  | Required. Cache-read cost in USD per million tokens. |
 | `cost.tiers[].cacheWrite` | number |  | Required. Cache-write cost in USD per million tokens. |
+| `headers` | object |  | Request headers. Values resolve like apiKey. |
+| `reasoning` | boolean | `false` | Whether the model supports thinking. |
+| `thinkingLevelMap` | object |  | Provider value sent for each thinking level. A string is sent to the provider; null hides the level. Levels left out use the provider's default value for off through high; xhigh and max are opt-in and only offered when mapped to a string. |
 | `promptCache` | object |  | Best-effort prompt cache lifetime in seconds for the short and long retention tiers. Pi warms only tiers with a known lifetime. |
 | `contextWindow` | number | `128000` | Context window in tokens. |
 | `maxTokens` | number | `16384` | Maximum output tokens. |
 | `samplingParams` | object |  | Fields merged into every request body. Applies only to OpenAI-compatible APIs. |
 | `samplingParamsByThinkingLevel` | object |  | samplingParams per thinking level, merged over samplingParams. |
-| `headers` | object |  | Request headers. Values resolve like apiKey. |
 | `compat` | [object](#compatibility) |  | Provider and model compatibility overrides. |
+
+### Image models
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `type` | `"image"` |  | Required. An image generation model. |
+| `id` | string |  | Required. Model ID sent to the API. |
+| `name` | string |  | Display name, also matched by --model patterns. |
+| `api` | string |  | API for this model. Required unless the entry replaces the provider's model of the same type and ID, whose api it then keeps; the provider api applies to chat models only. |
+| `baseUrl` | string |  | Overrides the provider baseUrl. |
+| `input` | `("text" \| "image")[]` | `["text"]` |  |
+| `inputLimits` | [object](#input-limits) |  |  |
+| `cost` | object |  |  |
+| `cost.input` | number |  | Required. Input cost in USD per million tokens. |
+| `cost.output` | number |  | Required. Output cost in USD per million tokens. |
+| `cost.cacheRead` | number |  | Required. Cache-read cost in USD per million tokens. |
+| `cost.cacheWrite` | number |  | Required. Cache-write cost in USD per million tokens. |
+| `cost.imageOutput` | number |  | Image output cost in USD per million tokens, for models that generate images. Image output tokens use this rate and the rest of output (text and reasoning) uses `output`. Unset means image tokens cost `output`. |
+| `cost.tiers` | `object[]` |  | Request-wide pricing tiers. The highest matching input threshold applies to the full request. |
+| `cost.tiers[].inputTokensAbove` | number |  | Required. Use this tier when total request input exceeds this token count. |
+| `cost.tiers[].input` | number |  | Required. Input cost in USD per million tokens. |
+| `cost.tiers[].output` | number |  | Required. Output cost in USD per million tokens. |
+| `cost.tiers[].cacheRead` | number |  | Required. Cache-read cost in USD per million tokens. |
+| `cost.tiers[].cacheWrite` | number |  | Required. Cache-write cost in USD per million tokens. |
+| `headers` | object |  | Request headers. Values resolve like apiKey. |
+| `output` | `("text" \| "image")[]` | `["image"]` | Output modalities. Must include "image"; "text" means the model can also return text. |
+
+### Classifier models
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `type` | `"classifier"` |  | Required. A decision model. |
+| `id` | string |  | Required. Model ID sent to the API. |
+| `name` | string |  | Display name, also matched by --model patterns. |
+| `api` | string |  | API for this model. Required unless the entry replaces the provider's model of the same type and ID, whose api it then keeps; the provider api applies to chat models only. |
+| `baseUrl` | string |  | Overrides the provider baseUrl. |
+| `input` | `("text" \| "image")[]` | `["text"]` |  |
+| `inputLimits` | [object](#input-limits) |  |  |
+| `cost` | object |  |  |
+| `cost.input` | number |  | Required. Input cost in USD per million tokens. |
+| `cost.output` | number |  | Required. Output cost in USD per million tokens. |
+| `cost.cacheRead` | number |  | Required. Cache-read cost in USD per million tokens. |
+| `cost.cacheWrite` | number |  | Required. Cache-write cost in USD per million tokens. |
+| `cost.imageOutput` | number |  | Image output cost in USD per million tokens, for models that generate images. Image output tokens use this rate and the rest of output (text and reasoning) uses `output`. Unset means image tokens cost `output`. |
+| `cost.tiers` | `object[]` |  | Request-wide pricing tiers. The highest matching input threshold applies to the full request. |
+| `cost.tiers[].inputTokensAbove` | number |  | Required. Use this tier when total request input exceeds this token count. |
+| `cost.tiers[].input` | number |  | Required. Input cost in USD per million tokens. |
+| `cost.tiers[].output` | number |  | Required. Output cost in USD per million tokens. |
+| `cost.tiers[].cacheRead` | number |  | Required. Cache-read cost in USD per million tokens. |
+| `cost.tiers[].cacheWrite` | number |  | Required. Cache-write cost in USD per million tokens. |
+| `headers` | object |  | Request headers. Values resolve like apiKey. |
+| `contextWindow` | number |  | Required. Context window in tokens. |
+| `compat` | [object](#typesafe-system-one) |  | Compatibility settings for System One classifier APIs. |
 
 ## Model overrides
 
-Each `modelOverrides` key is the ID of a built-in or extension model. Unknown IDs are ignored. Object fields, such as `cost`, merge with the model's value field by field; other fields replace it.
+Each `modelOverrides` key is the ID of a built-in or extension chat model. Unknown IDs are ignored. Object fields, such as `cost`, merge with the model's value field by field; other fields replace it. `imageModelOverrides` and `classifierModelOverrides` do the same for image and decision models, so a chat model and an image model with the same ID can each be changed.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
@@ -87,6 +147,55 @@ Each `modelOverrides` key is the ID of a built-in or extension model. Unknown ID
 | `samplingParamsByThinkingLevel` | object |  | samplingParams per thinking level, merged over samplingParams. |
 | `headers` | object |  | Request headers. Values resolve like apiKey. |
 | `compat` | [object](#compatibility) |  | Provider and model compatibility overrides. |
+
+### Image model overrides
+
+Each `imageModelOverrides` key is the ID of an image model.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `name` | string |  | Display name, also matched by --model patterns. |
+| `input` | `("text" \| "image")[]` |  |  |
+| `inputLimits` | [object](#input-limits) |  |  |
+| `cost` | object |  |  |
+| `cost.input` | number |  | Input cost in USD per million tokens. |
+| `cost.output` | number |  | Output cost in USD per million tokens. |
+| `cost.cacheRead` | number |  | Cache-read cost in USD per million tokens. |
+| `cost.cacheWrite` | number |  | Cache-write cost in USD per million tokens. |
+| `cost.imageOutput` | number |  | Image output cost in USD per million tokens, for models that generate images. Image output tokens use this rate and the rest of output (text and reasoning) uses `output`. Unset means image tokens cost `output`. |
+| `cost.tiers` | `object[]` |  | Request-wide pricing tiers. The highest matching input threshold applies to the full request. |
+| `cost.tiers[].inputTokensAbove` | number |  | Required. Use this tier when total request input exceeds this token count. |
+| `cost.tiers[].input` | number |  | Required. Input cost in USD per million tokens. |
+| `cost.tiers[].output` | number |  | Required. Output cost in USD per million tokens. |
+| `cost.tiers[].cacheRead` | number |  | Required. Cache-read cost in USD per million tokens. |
+| `cost.tiers[].cacheWrite` | number |  | Required. Cache-write cost in USD per million tokens. |
+| `headers` | object |  | Request headers. Values resolve like apiKey. |
+| `output` | `("text" \| "image")[]` |  | Output modalities. Must include "image"; "text" means the model can also return text. |
+
+### Classifier model overrides
+
+Each `classifierModelOverrides` key is the ID of a decision model.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `name` | string |  | Display name, also matched by --model patterns. |
+| `input` | `("text" \| "image")[]` |  |  |
+| `inputLimits` | [object](#input-limits) |  |  |
+| `cost` | object |  |  |
+| `cost.input` | number |  | Input cost in USD per million tokens. |
+| `cost.output` | number |  | Output cost in USD per million tokens. |
+| `cost.cacheRead` | number |  | Cache-read cost in USD per million tokens. |
+| `cost.cacheWrite` | number |  | Cache-write cost in USD per million tokens. |
+| `cost.imageOutput` | number |  | Image output cost in USD per million tokens, for models that generate images. Image output tokens use this rate and the rest of output (text and reasoning) uses `output`. Unset means image tokens cost `output`. |
+| `cost.tiers` | `object[]` |  | Request-wide pricing tiers. The highest matching input threshold applies to the full request. |
+| `cost.tiers[].inputTokensAbove` | number |  | Required. Use this tier when total request input exceeds this token count. |
+| `cost.tiers[].input` | number |  | Required. Input cost in USD per million tokens. |
+| `cost.tiers[].output` | number |  | Required. Output cost in USD per million tokens. |
+| `cost.tiers[].cacheRead` | number |  | Required. Cache-read cost in USD per million tokens. |
+| `cost.tiers[].cacheWrite` | number |  | Required. Cache-write cost in USD per million tokens. |
+| `headers` | object |  | Request headers. Values resolve like apiKey. |
+| `contextWindow` | number |  | Context window in tokens. |
+| `compat` | [object](#typesafe-system-one) |  | Compatibility settings for System One classifier APIs. |
 
 ## Input limits
 
@@ -141,7 +250,6 @@ See [Describe model input and caching](models.md#describe-model-input-and-cachin
 | `sessionAffinityFormat` | `"openai" \| "openai-nosession" \| "openrouter"` |  | Session-affinity header format. openai sends session_id, x-client-request-id, and x-session-affinity; openai-nosession sends x-client-request-id and x-session-affinity; openrouter sends x-session-id. Does not affect prompt_cache_key. Default: auto-detected. |
 | `promptCacheKeyMode` | `"auto" \| "enabled" \| "disabled"` |  | Controls the prompt_cache_key request field. auto sends it to api.openai.com, or with long cache retention when supportsLongCacheRetention is true; enabled sends it whenever caching is active, for compatible proxies; disabled never sends it. Default: auto. |
 | `supportsLongCacheRetention` | boolean |  | Whether the provider supports long prompt cache retention (prompt_cache_retention: "24h" or Anthropic-style cache_control.ttl: "1h", depending on format). Default: auto-detected from provider and URL. |
-| `supportsTemperature` | `boolean \| "effort-none"` | `true` | Whether the model accepts the temperature request field. When false, temperature is omitted. "effort-none" sends it only when the request's reasoning effort is none, as OpenAI GPT-5.1+ and GPT-6 models require, and not when the request sends no effort. The generated catalog sets "effort-none" for OpenAI GPT-5.1+ and GPT-6 models, and false for the first GPT-5 models and o-series models. |
 | `vllmPriority` | number |  | vLLM scheduler priority sent as the top-level priority request field. Lower values are handled earlier and the server default is 0. Only meaningful with --scheduling-policy priority. Off by default and not set on the generated catalog. |
 
 ### `openai-responses`
@@ -162,7 +270,6 @@ Also applies to `azure-openai-responses` and `openai-codex-responses`.
 | `supportsExplicitPromptCacheMode` | boolean | `false` | Whether the model accepts prompt_cache_options. Older OpenAI models reject the parameter. |
 | `supportsMidConvoEffort` | boolean | `false` | Whether thinking level changes are sent as configuration_update input items instead of changing reasoning.effort, so a change keeps the prompt cache. Used by the openai-responses and openai-codex-responses APIs, and ignored with Sign in with ChatGPT on the openai provider. |
 | `supportsMaxOutputTokens` | boolean | `true` | Whether the provider accepts max_output_tokens. Some Codex-protocol gateways reject it. |
-| `supportsTemperature` | `boolean \| "effort-none"` | `true` | Whether the model accepts the temperature request field. When false, temperature is omitted. "effort-none" sends it only when the request's reasoning effort is none, as OpenAI GPT-5.1+ and GPT-6 models require, and not when the request sends no effort. The generated catalog sets "effort-none" for OpenAI GPT-5.1+ and GPT-6 models, and false for the first GPT-5 models and o-series models. Ignored by openai-codex-responses, which never sends temperature because the ChatGPT Codex backend rejects it. |
 
 ### `anthropic-messages`
 
@@ -173,7 +280,7 @@ Also applies to `azure-openai-responses` and `openai-codex-responses`.
 | `sendSessionAffinityHeaders` | boolean |  | Whether to send x-session-affinity from options.sessionId when caching is enabled. Required for providers like Fireworks that use session affinity for prompt cache routing; requests to the same replica maximize cache hits. Default: true for OpenRouter endpoints, false otherwise. |
 | `sessionAffinityFormat` | `"openrouter"` |  | Session-affinity format. openrouter sends x-session-id; when unset, sends x-session-affinity. |
 | `supportsCacheControlOnTools` | boolean | `true` | Whether the provider supports Anthropic-style cache_control markers on tool definitions. When false, cache_control is omitted from tool parameters. Some Anthropic-compatible providers, such as Fireworks, do not support this field on tools and may reject or ignore it. |
-| `supportsTemperature` | boolean | `true` | Whether the model accepts the temperature request field. When false, temperature is omitted. The generated catalog disables it for Claude Opus 4.7+, Sonnet 5, and Haiku 5.5, and for OpenAI GPT-5+ and o-series models on Anthropic-compatible gateways. |
+| `supportsTemperature` | boolean | `true` | Whether the model accepts the Anthropic temperature request field. Claude Opus 4.7+ rejects non-default values. |
 | `forceAdaptiveThinking` | boolean | `false` | Whether to force adaptive thinking (thinking.type: adaptive plus output_config.effort) regardless of model ID. Built-in models that require adaptive thinking set this in generated metadata. Custom Anthropic-compatible providers can set this to true for any model whose upstream requires the adaptive format. Set false to opt out on overridden built-in models. |
 | `allowEmptySignature` | boolean | `false` | Whether to replay empty thinking signatures instead of converting thinking to text. |
 | `supportsStrictTools` | boolean | `false` | Whether the provider supports Anthropic strict tool schemas. Generated Anthropic models enable it explicitly. |
@@ -189,7 +296,6 @@ Also applies to `azure-openai-responses` and `openai-codex-responses`.
 |---|---|---|---|
 | `supportsStrictMode` | boolean | `false` | Whether the model supports Bedrock strict tool schemas. |
 | `supportsReasoningReplay` | boolean | `true` | Whether the model accepts reasoning blocks from earlier assistant messages. When false, earlier reasoning is not sent back. The generated catalog disables this for Kimi K3 models, which fail on Converse when it is sent. |
-| `supportsTemperature` | boolean | `true` | Whether the model accepts the temperature request field. When false, temperature is omitted. The generated catalog disables it for Claude Opus 4.7+, Sonnet 5, and Haiku 5.5, and for OpenAI GPT-5+ and o-series models. |
 
 ### `mistral-conversations`
 
@@ -197,7 +303,6 @@ Also applies to `azure-openai-responses` and `openai-codex-responses`.
 |---|---|---|---|
 | `supportsMidConvoSystemMessages` | boolean | `false` | Whether the exact model accepts system messages after the conversation has started. When false, later system messages are folded into the leading system message. |
 | `supportsStrictMode` | boolean | `false` | Whether the model supports strict (schema-constrained) function tools. |
-| `supportsTemperature` | boolean | `true` | Whether the model accepts the temperature request field. When false, temperature is omitted. |
 
 ### `google-generative-ai`
 
@@ -205,8 +310,9 @@ Also applies to `google-vertex`.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `supportsStrictMode` | boolean |  | Whether the model enforces strict tools through Gemini's VALIDATED function-calling mode. Default: true for model IDs containing gemini-3 or a later version, such as gemini-3-pro or vendor-gemini-4-argon, false otherwise. Set true for Gemini 3+ models served under IDs without the version. |
-| `supportsTemperature` | boolean | `true` | Whether the model accepts the temperature request field. When false, temperature is omitted. |
+| `supportsStrictMode` | boolean |  | Whether the model enforces strict tools through Gemini's VALIDATED function-calling mode. The built-in catalog sets it for Gemini 3 and later. When omitted: true for model IDs containing gemini-3 or a later version, such as gemini-3-pro or vendor-gemini-4-argon, false otherwise. Set true for Gemini 3+ models served under IDs without the version, such as gemini-helium. |
+| `thinkingConfig` | `"level" \| "budget"` |  | How the model takes its thinking setting. "level" sends thinkingConfig.thinkingLevel (Gemini 3 and later, Gemma 4), "budget" sends thinkingConfig.thinkingBudget in tokens (Gemini 2.5). The built-in catalog sets it. When omitted: "level" for model IDs of Gemini 3 Pro or Flash, Gemini 4 or later, gemini-flash-latest, gemini-flash-lite-latest and Gemma 4, "budget" otherwise. Set "level" for Gemini 3+ models served under IDs without the version, such as gemini-helium. |
+| `requiresToolCallId` | boolean |  | Whether function calls and responses must carry the tool call ID. The built-in catalog sets it for Gemini 3 and later. When omitted: true for model IDs containing gemini-3 or a later version and for claude-* and gpt-oss-* models, false otherwise. Set true for Gemini 3+ models served under IDs without the version, such as gemini-helium. |
 
 ### `typesafe-system-one`
 
@@ -214,5 +320,5 @@ Also applies to `cloudflare-workers-ai-system-one`.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `imageInput` | `"assets" \| "images" \| "state-image-urls"` |  | How the service takes classifier images. "assets" sends TypeSafe's assets map (PNG and JPEG) and references the images from the state, as TypeSafe and Jev on Workers AI expect. "images" sends Clef's images list of data URLs (PNG, JPEG, and WebP, at most four), as Clef on Workers AI expects. "state-image-urls" places image_url parts before the state, as OpenRouter expects; OpenRouter drops assets without an error. Auto-detected from the provider, baseUrl, and model ID. Classifier models read it from the provider-level compat; models and modelOverrides entries apply to chat models only. |
+| `imageInput` | `"assets" \| "images" \| "state-image-urls"` |  | How the service takes classifier images. "assets" sends TypeSafe's assets map (PNG and JPEG) and references the images from the state, as TypeSafe and Jev on Workers AI expect. "images" sends Clef's images list of data URLs (PNG, JPEG, and WebP; the model's inputLimits.images.maxPerRequest caps the count), as Clef on Workers AI expects. "state-image-urls" places image_url parts before the state, as OpenRouter expects; OpenRouter drops assets without an error. Auto-detected from the provider, baseUrl, and model ID. Classifier models read it from the provider-level compat, their models entry, and their classifierModelOverrides entry. |
 | `sendImageOptInHeader` | boolean |  | Whether requests with images send the TypeSafe-Danger-Zone-Images: true header, which TypeSafe's own API requires for its experimental image input. Defaults to true for the typesafe-system-one API unless the model is detected as OpenRouter. |

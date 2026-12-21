@@ -2,7 +2,7 @@
 // window as it is (`WindowMachine`: its state and the three fields recovery reads) and an event to the next and its
 // effects. The table is ERNDL-1474's "The window's states (macOS and Windows apps)" with ERNDL-1185's "Recovery" rows,
 // shared with the macOS app: the same states, events, effects and debug strings. Both run as
-// `apps/p4/plugins/host-bridge/test/fixture/reference-window.ts`, whose traces (`conformance.json`, `windowTraces`)
+// `apps/p4/plugins/host-bridge/spec/reference-window.ts`, whose traces (`conformance.json`, `windowTraces`)
 // this table passes (ConformanceTests; the app's `Said` only where the bridge speaks, as the model does). The window's
 // model (PageModel) feeds it what happens (WebView2's navigations, processes and scripts, the channel, the sign-in's
 // scripts, the page's bridge, the person's Reload, Sign in and Show anyway) and runs the effects it returns; how it
@@ -14,7 +14,7 @@
 //   Connecting     the channel is asked for the Pi's origin
 //   WaitingForPi   no Pi answered, or the Pi could not be reached: asked again after a second
 //   Opening        the Pi's `/_p4/signed-in` loads, a document of the Pi's origin the sign-in's scripts run in
-//   Checking       a script there checks the sign-in the web view keeps (`localStorage["p4.sign-in"]`)
+//   Checking       a script there checks the sign-in the web view keeps (`localStorage["pi.sign-in"]`)
 //   Redeeming      none kept, or refused: a script there redeems an owner link the channel gave, and keeps the sign-in
 //   SignedOut      the page said it holds no sign-in (`signedOut`): covered, with Sign in
 //   Measuring      signed in, waiting for the window's first safe areas before the route loads
@@ -96,7 +96,7 @@ namespace Pi.Core;
 /// <summary>
 /// The window as its table runs: <paramref name="State"/>, what it shows; <paramref name="Recovered"/>, an automatic
 /// recovery since the last page shown, so a failure that finds it set goes to the fallback; <paramref name="Route"/>,
-/// the last known route (path, query and fragment of the Pi's page, never one under <c>/_p4/</c>).
+/// the last known route (path, query and fragment of the Pi's page, never one under <c>/_p4/</c> or <c>/_pi-roam/</c>).
 /// </summary>
 public sealed record WindowMachine(WindowState State, bool Recovered, string? Route)
 {
@@ -582,11 +582,14 @@ public sealed record WindowMachine(WindowState State, bool Recovered, string? Ro
 	string? Learned(string? route) => Known(route) ?? Route;
 
 	/// <summary>
-	/// <paramref name="route"/> if the window may load it after a sign-in: not under <c>/_p4/</c>, which only the app's
-	/// own steps use (as written: an escaped spelling is a page's route); else none.
+	/// <paramref name="route"/> if the window may load it after a sign-in: not under p4's own prefixes
+	/// (<see cref="PageSignIn.OwnPrefixes"/>), which only the app's own steps use (as written: an escaped spelling is a
+	/// page's route); else none.
 	/// </summary>
 	internal static string? Known(string? route) =>
-		route is null || route.StartsWith("/_p4/", StringComparison.Ordinal) ? null : route;
+		route is { } path && !PageSignIn.OwnPrefixes.Any(prefix => path.StartsWith(prefix, StringComparison.Ordinal))
+			? path
+			: null;
 
 	/// <summary>
 	/// Whether the window lost its Pi after a navigation committed or ended, in <paramref name="state"/>: covered with

@@ -1,30 +1,18 @@
-// The coding plugin on a session's worker: the project kind's tools for the agents (target §6, §8). `make` makes a
-// project right below a place where the agents may make one (as its kind's `make` says), as the agents, Private in its
-// make's commit when asked (`private`).
+// The coding plugin on a session's worker: the project kind's tools for the agents (target §6, §8).
 
-import {
-	agentTool,
-	bool,
-	defineFacet,
-	FolderPath,
-	type MachineId,
-	ModelChoiceOrNull,
-	obj,
-	opt,
-	str,
-	Workspace,
-	WorkspaceId,
-} from "@earendil-works/p4/v1";
+import { agentTool, bool, defineFacet, obj, opt, str, TypedPath, Workspace, WorkspaceId } from "@earendil-works/p4/v1";
+import type { MachineId } from "@earendil-works/p4/v1/environments";
+import { ModelChoiceOrNull } from "@earendil-works/p4/v1/sessions";
+import { chord } from "@earendil-works/p4/v1/worker";
 import {
 	answered,
-	chord,
 	defineTool,
 	MAKER_NOTE,
 	makeWorkspaceAsAgents,
 	type SessionObjects,
 	WORKSPACE_FROM,
 	workspaceTools,
-} from "@earendil-works/p4/v1/worker";
+} from "@earendil-works/p4/v1/worker/harness";
 import { Project } from "./contract.ts";
 
 export default defineFacet((_host, self) => {
@@ -41,13 +29,15 @@ function make(here: SessionObjects["here"]) {
 		description:
 			`Makes a project right below a place (${WORKSPACE_FROM}): ` +
 			"`folder` its start folder (a full path), `machine` the machine it is on (a row's `thing` from " +
-			`${agentTool(Workspace.name, "things")}({ kind: "p4__environments__machine" }); this device when left out), ` +
-			"`model` what its sessions start with (the nearest session defaults' when left out); `private: true` makes it " +
-			`Private: people from above don't see it. Answers \`{ workspace }\`. ${MAKER_NOTE}`,
+			`${agentTool(Workspace.name, "things")}({ kind: "pi__environments__machine" }); This device when left out), ` +
+			"`model` what its sessions start with (the nearest session defaults' when left out; `null` for none); " +
+			"`private: true` makes it " +
+			"Private: people from above don't see it (needs Admin at the place). Needs Editor at the place. Answers " +
+			`\`{ workspace }\`. ${MAKER_NOTE}`,
 		parameters: obj({
 			workspace: WorkspaceId,
 			name: str({ min: 1, max: 200 }),
-			folder: FolderPath,
+			folder: TypedPath,
 			machine: opt(str<MachineId>({ min: 1, max: 200 })),
 			model: opt(ModelChoiceOrNull),
 			private: opt(bool()),

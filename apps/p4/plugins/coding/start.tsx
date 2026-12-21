@@ -1,32 +1,31 @@
-// The coding app's start (ERNDL-1275): the main area when the address ends at Coding with no other focus: "Pick a
-// project or a session", "+ New" (what it makes opening in the app), the gear, and the first-login
-// ask. Never a settings screen: the gear opens Coding's (`settings-screen.tsx`). On a phone the rail takes the main
-// area at the start instead (`app-frame.tsx`), under Coding's gear (`StartGear`).
+// The coding app's start: the main area at the rail's root with no other focus, or when "new session" asked for it.
+// The place is the Where pill already, Pi's Settings the rail foot's ⚙, a place's its row's ⋯.
 
-import type { WorkspaceId } from "@earendil-works/p4/v1";
-import { FirstLogin, NewButton, useMessages, useWatch, useWorkspace } from "@earendil-works/p4/v1/web";
+import type { KindName, WorkspaceId } from "@earendil-works/p4/v1";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import { createContext, useContext, useMemo } from "react";
 import styles from "./coding.module.css";
-import { Empty } from "./empty.tsx";
-import { messages } from "./messages.ts";
-import { SettingsGear } from "./settings-gear.tsx";
+import { StartComposer } from "./contract.web.ts";
 
-/** The start screen of the app rooted at `root`. */
-export function Start({ root }: { readonly root: WorkspaceId }) {
-	const { t } = useMessages(messages);
-	return (
-		<div className={styles.screen} data-coding-start="">
-			<FirstLogin workspace={root} />
-			<Empty data="pick" text={t("pick")}>
-				<NewButton opens workspace={root} />
-				<StartGear root={root} />
-			</Empty>
-		</div>
-	);
+/** Opens the start screen with its Where preset to a place: "new session" anywhere in the app. */
+export const StartOpener = createContext<(place: WorkspaceId) => void>(() => {});
+
+/** The add sheet's `instead` for a session: its pick opens the start screen at the sheet's place, no make form. */
+export function useNewSession(): ReadonlyMap<KindName, (place: WorkspaceId) => void> {
+	const open = useContext(StartOpener);
+	return useMemo(() => new Map([[SessionWorkspace.name, open]]), [open]);
 }
 
-/** Coding's gear: its settings screen (on the start, and above a phone's rail in the start's place). */
-export function StartGear({ root }: { readonly root: WorkspaceId }) {
-	const held = useWorkspace(root);
-	const info = useWatch(held.kind === "ready" ? held.ref.info : undefined);
-	return <SettingsGear name={info?.name} />;
+/**
+ * The start screen, its Where preset to `place`: on a session frame's insets, not a screen's, so its composer stands
+ * where a session's does.
+ */
+export function Start({ place }: { readonly place: WorkspaceId }) {
+	return (
+		<div className={`${styles.screen} ${styles.startScreen}`} data-coding-start="">
+			<div className={`${styles.hosted} ${styles.startPlace}`}>
+				<StartComposer place={place} />
+			</div>
+		</div>
+	);
 }

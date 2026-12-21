@@ -1,22 +1,17 @@
 // Who sent an input, on a session's worker (`runtime.ts`'s submit, `senders.ts`; target §6): a submit places one input
-// entry (`p4.harness.input`) with its author, its model the sender block and then the text; queued
+// entry (`pi.harness.input`) with its author, its model the sender block and then the text; queued
 // behind a run, the input keeps its entry until it is placed; the harness's `senders` section follows code mode's and
 // comes before a part's section, and a next request adds no system entry; Durable's own user message (a handoff)
 // carries no block, and the section claims none for it.
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, INPUT_ENTRY, obj, plugin, untilAborted } from "@earendil-works/p4/v1";
-import {
-	defineTool,
-	fauxAssistantMessage,
-	fauxText,
-	fauxToolCall,
-	type OpenHarness,
-	type SubmissionId,
-	section,
-} from "@earendil-works/p4/v1/worker";
+import { BACKGROUND_CONTEXT as context, obj, plugin, untilAborted } from "@earendil-works/p4/v1";
+import { fauxAssistantMessage, fauxText, fauxToolCall, type SubmissionId, section } from "@earendil-works/p4/v1/worker";
 import type { EntryRecord } from "@earendil-works/pi-durable";
+import { INPUT_ENTRY } from "../contract.ts";
+import type { OpenHarness } from "../contract.worker.ts";
+import { defineTool } from "../harness-part.ts";
 import { SENDERS_TEXT } from "../senders.ts";
 import {
 	FAUX,
@@ -67,7 +62,7 @@ const heldWorld = () =>
 			partFacet("test.held", Held, () => ({
 				// A namespace, so code mode has a section to order after.
 				description: "Held things.",
-				prompt: section("held", () => "A part's section."),
+				prompt: [section("held", () => "A part's section.")],
 				tools: [waitTool],
 			})),
 		],
@@ -102,7 +97,7 @@ const placed = (text: string) => ({
 });
 
 describe("an input's entry", () => {
-	it("is one p4.harness.input entry with its author, the model reading the sender block before the text", async () => {
+	it("is one pi.harness.input entry with its author, the model reading the sender block before the text", async () => {
 		world = await heldWorld();
 		const harness = await world.harness(context);
 		FAUX.setResponses([fauxAssistantMessage("hello")]);
@@ -112,7 +107,7 @@ describe("an input's entry", () => {
 		assert.deepEqual(
 			inputs.map(inputOf),
 			[placed("hi")],
-			"placed as p4.harness.input with its author, the block first",
+			"placed as pi.harness.input with its author, the block first",
 		);
 	});
 
@@ -206,5 +201,19 @@ describe("the senders section", () => {
 		);
 		assert.doesNotMatch(SENDERS_TEXT, /Every user message/, "the section claims no block for Durable's own context");
 		assert.match(SENDERS_TEXT, /Internal context, such as a summary or a handoff, may have no sender/);
+	});
+
+	it("names the in-session sends (kind conversation), says a reported subagent stays idle until sent more and a subagent's final answer is its report", () => {
+		assert.match(SENDERS_TEXT, /conversation: a message from another agent of this session/);
+		assert.match(SENDERS_TEXT, /A subagent that reported stays idle until it is sent another message/);
+		assert.match(
+			SENDERS_TEXT,
+			/your final answer is your report to the main agent/,
+			"a subagent's result is its answer",
+		);
+		assert.match(
+			SENDERS_TEXT,
+			/`pi__subagents__tools__send` is for questions and notes while you work, never the result/,
+		);
 	});
 });

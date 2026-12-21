@@ -1,6 +1,6 @@
 /*
- * The instructions' Settings part: the text area across the part; a reader's text keeps its line breaks. Elanor's
- * tokens only.
+ * The instructions' Settings part: the editor's text area across the sheet; a
+ * reader's text keeps its line breaks. Elanor's tokens only.
  */
 
 .field {
@@ -10,4 +10,6 @@
 .text {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
+	-webkit-user-select: text;
+	user-select: text;
 }

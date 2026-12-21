@@ -1,65 +1,64 @@
 // The plans of the agent thing's store's reads (testing.md rule 6; ERNDL-1250 test 19), as SQLite runs them: each named
 // query searches its index or the key (first page and the page after a bookmark), `agents.all` walks the key in its
-// order (the facts' start pass), none sorts in a temporary B-tree; the report reads A's row by `by_session` and the
-// rows it names by key. The stored choices a move's report reads (A's and the conversations' by machine, by provider,
-// by session or agent; the session defaults' by machine, by provider, by id) search their indexes in their order too,
-// and choosing between the read by the thing and the read by key visits no more index entries than the subtree holds
-// (Astra, ERNDL-1343 round 1: counting the matches first visited every one).
+// order (the facts' start pass), none sorts in a temporary B-tree (the subagents' both ranges by `by_subagents`, the
+// archived keys by `by_archived`, the narrow and keyed reads by their key or `by_session`); the report reads A's row by
+// `by_session` and the rows it names by key. The stored choices a move's report reads (A's and the conversations' by
+// machine, by provider, by session or agent; the session defaults' by machine, by provider, by id) search their indexes
+// in their order too, and choosing between the read by the thing and the read by key visits no more index entries than
+// the subtree holds (Astra, ERNDL-1343 round 1: counting the matches first visited every one).
 
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { StatementSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { NodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import {
-	AgentKind,
 	BACKGROUND_CONTEXT as context,
 	createHost,
-	defineFacet,
-	MachineV1,
-	ModelProviderV1,
 	openStore,
 	type P4Principal,
 	Server,
-	SessionDefaultsKind,
 	type SessionId,
 	sqliteBackend,
 	type ThingId,
 } from "@earendil-works/p4/v1";
-import { callerKey, ServerRuntime, WorkerRunners } from "@earendil-works/p4/v1/server";
+import { MachineV1 } from "@earendil-works/p4/v1/environments";
+import { ModelProviderV2 } from "@earendil-works/p4/v1/providers";
+import { callerKey } from "@earendil-works/p4/v1/server";
 import { ids } from "@earendil-works/p4/v1/testing";
-import { assertPlans, pages, recorded } from "../../things/test/plans.ts";
-import { THINGS } from "../../things/test/world.ts";
+import { assertPlans, first, pages, recorded } from "../../../test/things/plans.ts";
+import { THINGS } from "../../../test/things/world.ts";
+import { AgentKind, SessionDefaultsKind } from "../contract.ts";
 import { DefaultsStore } from "../defaults.ts";
 import { sessionChoices } from "../references.ts";
 import sessionsFacet from "../server.ts";
 import { AgentStore } from "../store.ts";
-import { SESSIONS } from "./sessions.ts";
+import { SESSIONS, storeBase } from "./sessions.ts";
 
-const A = "p4.sessions.store:p4.sessions.agents";
-const C = "p4.sessions.store:p4.sessions.conversations";
-const S = "p4.sessions.store:p4.sessions.settings";
-const D = "p4.sessions.defaults-store:p4.sessions.defaults";
+const A = "pi.sessions.store:pi.sessions.agents";
+const C = "pi.sessions.store:pi.sessions.conversations";
+const S = "pi.sessions.store:pi.sessions.settings";
+const R = "pi.sessions.store:pi.sessions.recent";
+const D = "pi.sessions.defaults-store:pi.sessions.defaults";
 
 /** The seeded agent things, their sessions, their conversations and the session defaults. */
 const A1 = ids.thing("a1", AgentKind);
 const A2 = ids.thing("a2", AgentKind);
 const S1 = ids.session("s1");
 const S2 = ids.session("s2");
-const CONVERSATIONS = [ids.conversation("1"), ids.conversation("2")];
+const ARCHIVED = [ids.conversation("3"), ids.conversation("4")];
+const CONVERSATIONS = [ids.conversation("1"), ids.conversation("2"), ...ARCHIVED];
 const D1 = ids.thing("d1", SessionDefaultsKind);
 const D2 = ids.thing("d2", SessionDefaultsKind);
 
 /** A machine and a model's provider every seeded choice names. */
-const AT = { kind: "at", location: { machine: ids.thing("m1", MachineV1), folder: ids.folder("/w") } } as const;
-const MODEL = { provider: ids.thing("p1", ModelProviderV1), model: ids.model("m"), thinking: "off" } as const;
+const AT = { machine: ids.thing("m1", MachineV1), folder: ids.folder("/w") } as const;
+/** The person whose recent folders the seeded makes and moves write. */
+const ANN = ids.person("ann");
+const MODEL = { provider: ids.thing("p1", ModelProviderV2), model: ids.model("m"), thinking: "off" } as const;
 
 describe("the plans of the agent thing's store's reads", () => {
 	it("search their index or the key, and never sort", async () => {
-		const workRoot = await mkdtemp(join(tmpdir(), "p4-sessions-plans-"));
-		const recording = recorded(/p4\.sessions\.(store|defaults-store):/);
+		const recording = recorded(/pi\.sessions\.(store|defaults-store):/);
 		const { plansOf, reads } = recording;
 		const store = await openStore(sqliteBackend(new NodeSqliteDatabase(recording.database)), context);
 		const host = createHost<P4Principal>({
@@ -70,21 +69,9 @@ describe("the plans of the agent thing's store's reads", () => {
 			onError: (error) => assert.fail(error.kind),
 		});
 		const current = new Map<SessionId, string>();
-		const base = defineFacet((facet) => {
-			facet.serve(ServerRuntime, {
-				compose: () =>
-					({
-						machine: { user: "ann", hostname: "test" },
-						workRoot,
-						currentWorker: (session: SessionId) => current.get(session),
-					}) as unknown as ServerRuntime,
-			});
-			// No runner: the start pass waits for one.
-			facet.serve(WorkerRunners, { compose: () => undefined });
-		});
 		try {
 			await host.load(
-				[THINGS, { name: "p4.server", facet: base }, { name: SESSIONS, facet: sessionsFacet }],
+				[THINGS, storeBase((session) => current.get(session)), { name: SESSIONS, facet: sessionsFacet }],
 				context,
 			);
 			const agents = await host.get(AgentStore, {}, context);
@@ -92,8 +79,12 @@ describe("the plans of the agent thing's store's reads", () => {
 				[A1, S1],
 				[A2, S2],
 			] as const) {
-				await agents.insert({ agentThing, session, model: MODEL, location: AT }, context);
+				await agents.insert({ agentThing, session, model: MODEL, location: AT, standIn: "" }, context);
+				await agents.remember({ agentThing, person: ANN, location: AT }, context);
 				current.set(session, "w1");
+				// Registered subagents (every conversation but the main one, and one more): both ranges of `subagents.of`.
+				for (const conversation of [...CONVERSATIONS.slice(1), ids.conversation("5")])
+					await agents.addAgent({ agentThing, agent: { conversation, name: conversation } }, context);
 				await agents.report(
 					{
 						session,
@@ -114,19 +105,31 @@ describe("the plans of the agent thing's store's reads", () => {
 							lastMessageAt: ids.epochMs(0),
 							answeredAt: ids.epochMs(0),
 							wakeAt: ids.epochMs(100),
+							active: false,
 						},
 					},
 					context,
 				);
 				for (const conversation of CONVERSATIONS) {
 					await agents.setModel({ agentThing, conversation, model: MODEL }, context);
-					await agents.moveLocation({ agentThing, conversation, location: AT.location }, context);
+					await agents.moveLocation({ agentThing, conversation, location: AT, person: ANN }, context);
 				}
+				// Two archived subagents: the fold's pages.
+				for (const conversation of ARCHIVED)
+					await agents.archive({ agentThing, conversation, archived: true }, context);
 			}
+			// A second recent folder of Ann's there.
+			await agents.moveLocation(
+				{ agentThing: A1, location: { ...AT, folder: ids.folder("/w2") }, person: ANN },
+				context,
+			);
 			const defaults = await host.get(DefaultsStore, {}, context);
 			for (const sessionDefaults of [D1, D2]) {
 				await defaults.set(
-					{ sessionDefaults, defaults: { model: MODEL, location: AT.location, shared: true, opensWith: null } },
+					{
+						sessionDefaults,
+						defaults: { model: MODEL, location: { kind: "folder", location: AT }, shared: true, opensWith: null },
+					},
 					context,
 				);
 			}
@@ -143,8 +146,24 @@ describe("the plans of the agent thing's store's reads", () => {
 				[
 					"conversations.ofAgentThing",
 					pages(agents.conversations.ofAgentThing, { agentThing: A1 }),
-					`${C}:by_activity`,
+					`${C}:by_archived`,
 				],
+				["desired.one", first(agents.desired.one, { agentThing: A1 }), undefined],
+				["desired.ofSession", first(agents.desired.ofSession, { session: S1 }), `${A}:by_session`],
+				["settings.one", first(agents.settings.one, { agentThing: A1, conversation: ARCHIVED[0]! }), undefined],
+				["observed.one", first(agents.observed.one, { agentThing: A1, conversation: ARCHIVED[0]! }), undefined],
+				["archivedKeys.of", pages(agents.archivedKeys.of, { agentThing: A1 }), `${C}:by_archived`],
+				[
+					"subagents.of archived",
+					pages(agents.subagents.of, { agentThing: A1, archived: true }),
+					`${C}:by_subagents`,
+				],
+				[
+					"subagents.of not archived",
+					pages(agents.subagents.of, { agentThing: A1, archived: false }),
+					`${C}:by_subagents`,
+				],
+				["recent.ofMachine", pages(agents.recent.ofMachine, { person: ANN, machine: AT.machine }), `${R}:by_used`],
 				["agentChoices.byMachine", pages(agents.agentChoices.byMachine, things), `${A}:by_machine`],
 				["agentChoices.byProvider", pages(agents.agentChoices.byProvider, things), `${A}:by_provider`],
 				[
@@ -193,17 +212,39 @@ describe("the plans of the agent thing's store's reads", () => {
 					shown,
 				);
 			}
+			// A person's made session: A's row and the folder's recent row by key, their recent folders by `by_used` (one
+			// page), nothing sorted.
+			await agents.insert(
+				{
+					agentThing: ids.thing("a3", AgentKind),
+					session: ids.session("s3"),
+					model: null,
+					location: { ...AT, folder: ids.folder("/w3") },
+					standIn: "",
+				},
+				context,
+			);
+			const made = () =>
+				agents.remember(
+					{ agentThing: ids.thing("a3", AgentKind), person: ANN, location: { ...AT, folder: ids.folder("/w3") } },
+					context,
+				);
+			for (const plan of await plansOf(made)) {
+				const shown = `remember: ${plan.join(" | ")}`;
+				assert.ok(
+					plan.every((step) => /^SEARCH \S+ USING /.test(step) && !step.includes("TEMP B-TREE")),
+					shown,
+				);
+			}
 			assert.ok(reads.size > 0);
 		} finally {
 			await host.close(context);
 			await store.close(context);
-			await rm(workRoot, { recursive: true, force: true });
 		}
 	});
 
 	it("choose the cheaper read for a move's report without visiting every remote use", async () => {
-		const workRoot = await mkdtemp(join(tmpdir(), "p4-sessions-plans-"));
-		const recording = recorded(/p4\.sessions\.store:/);
+		const recording = recorded(/pi\.sessions\.store:/);
 		const store = await openStore(sqliteBackend(new NodeSqliteDatabase(recording.database)), context);
 		const host = createHost<P4Principal>({
 			address: Server(),
@@ -212,22 +253,8 @@ describe("the plans of the agent thing's store's reads", () => {
 			store,
 			onError: (error) => assert.fail(error.kind),
 		});
-		const base = defineFacet((facet) => {
-			facet.serve(ServerRuntime, {
-				compose: () =>
-					({
-						machine: { user: "ann", hostname: "test" },
-						workRoot,
-						currentWorker: () => undefined,
-					}) as unknown as ServerRuntime,
-			});
-			facet.serve(WorkerRunners, { compose: () => undefined });
-		});
 		try {
-			await host.load(
-				[THINGS, { name: "p4.server", facet: base }, { name: SESSIONS, facet: sessionsFacet }],
-				context,
-			);
+			await host.load([THINGS, storeBase(() => undefined), { name: SESSIONS, facet: sessionsFacet }], context);
 			const agents = await host.get(AgentStore, {}, context);
 			// Every statement of the store's prepared from here, by SQLite's count of virtual machine steps: what a read
 			// visits, not how long it takes.
@@ -235,7 +262,7 @@ describe("the plans of the agent thing's store's reads", () => {
 			const statements = new Set<StatementSync>();
 			recording.database.prepare = (sql) => {
 				const statement = prepare(sql);
-				if (/^(SELECT|WITH)/.test(sql) && sql.includes("p4.sessions.store:")) statements.add(statement);
+				if (/^(SELECT|WITH)/.test(sql) && sql.includes("pi.sessions.store:")) statements.add(statement);
 				return statement;
 			};
 			// `StatementSync.stat` is Node 26's; the types this repository pins don't declare it yet.
@@ -261,7 +288,13 @@ describe("the plans of the agent thing's store's reads", () => {
 			};
 			const insert = (i: number) =>
 				agents.insert(
-					{ agentThing: ids.thing(`a${i}`, AgentKind), session: ids.session(`s${i}`), model: null, location: AT },
+					{
+						agentThing: ids.thing(`a${i}`, AgentKind),
+						session: ids.session(`s${i}`),
+						model: null,
+						location: AT,
+						standIn: "",
+					},
 					context,
 				);
 			for (let i = 0; i < 8; i++) await insert(i);
@@ -274,7 +307,6 @@ describe("the plans of the agent thing's store's reads", () => {
 		} finally {
 			await host.close(context);
 			await store.close(context);
-			await rm(workRoot, { recursive: true, force: true });
 		}
 	});
 });

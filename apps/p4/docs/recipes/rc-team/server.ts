@@ -1,8 +1,8 @@
-// The team plugin on the server: its store, the team workspace kind's hook, the hub, the sessions Selection, the
-// message of the day, the owners' settings.
+// The team plugin on the server: its store, the team workspace kind's hook, the hub (opening with the hub app), the
+// sessions Selection, the message of the day, the owners' settings.
 import { defineFacet } from "@earendil-works/p4/v1";
 import { serveSelections, thingServer, workspaceServer } from "@earendil-works/p4/v1/server";
-import { Hub, MotdKind, Team, TeamSessions } from "./contract.ts";
+import { Hub, HubApp, MotdKind, Team, TeamSessions } from "./contract.ts";
 import { serveStore, TeamStore } from "./store.ts";
 import { serveTeamSettings } from "./team-settings.ts";
 
@@ -11,10 +11,21 @@ export default defineFacet((host) => {
 	serveTeamSettings(host);
 	serveSelections(host, [TeamSessions]);
 	workspaceServer(host, Team, {
-		/** Before the team's commit: a quiet team starts with things from above hidden (written in the same commit). */
-		making: async ({ input }) => (input.quiet === true ? { showsThings: false } : {}),
+		/**
+		 * Before the team's commit: a quiet team starts with things from above hidden (written in the same commit); asked
+		 * neither way, the owners' setting decides (`TeamSettings`).
+		 */
+		making: async ({ input }, ctx) => {
+			const store = await ctx.get(TeamStore, {});
+			try {
+				return (input.quiet ?? store.quietByDefault.value) ? { showsThings: false } : {};
+			} finally {
+				store.release();
+			}
+		},
 	});
-	workspaceServer(host, Hub, {}); // no hooks: registered, so it can be made
+	/** A hub opens with the hub app from its first commit: it and the teams below draw in it (Settings may change it). */
+	workspaceServer(host, Hub, { making: async () => ({ opensWith: { kind: "app", app: HubApp } }) });
 	thingServer(host, MotdKind, {
 		implement: ({ thing, self }) => {
 			const store = self.get(TeamStore, {});

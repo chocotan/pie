@@ -15,6 +15,12 @@ const CASES = [
 		personText: "The saved value is no longer available.",
 	},
 	{
+		code: "item-unreadable",
+		text: "Secret value is unreadable",
+		message: messages.message("itemUnreadable"),
+		personText: "The saved value can no longer be read.",
+	},
+	{
 		code: "key-missing",
 		text: "Secret vault key is missing",
 		message: messages.message("keyMissing"),
@@ -24,13 +30,13 @@ const CASES = [
 		code: "access-denied",
 		text: "Secret access denied",
 		message: messages.message("accessDenied"),
-		personText: "You do not have access to this saved value.",
+		personText: "You don't have access to this saved value.",
 	},
 	{
 		code: "vault-failed",
 		text: "Secret vault failed",
 		message: messages.message("vaultFailed"),
-		personText: "The saved value could not be accessed. Try again.",
+		personText: "The saved value couldn't be accessed. Try again.",
 	},
 ] as const;
 
@@ -66,8 +72,9 @@ describe("Secrets boundary errors", () => {
 		}
 	});
 
-	it("preserves allowed custody codes without preserving their diagnostics", () => {
+	it("preserves allowed key and decryption codes without preserving their diagnostics", () => {
 		for (const expected of [
+			{ code: secretsPlugin.id("item-unreadable"), result: "item-unreadable", message: "itemUnreadable" },
 			{ code: secretsPlugin.id("key-missing"), result: "key-missing", message: "keyMissing" },
 			{ code: secretsPlugin.id("access-denied"), result: "access-denied", message: "accessDenied" },
 		] as const) {

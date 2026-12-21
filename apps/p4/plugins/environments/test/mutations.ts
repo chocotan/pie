@@ -1,8 +1,8 @@
 // The mutation check (testing.md rule 12; `test/mutate.ts`) for the environments plugin's rules: the machine interface
-// and This device, the machine rule, the machine picker's projection, the worker's environments and part, `Location`'s
-// full path, the keeper of machine connections and This device's modes. Its daemon cases need `P4_PI_ENV_DAEMONS` (a
-// copy has no cargo build).
-// Run by hand (through `heavy.sh test`), not by `npm test`:
+// and This device, the machine rule, the machine picker's projection, the worker's environments, programs and part,
+// `Location`'s full path, the keeper of machine connections and This device's modes, and a machine's home. Its daemon cases need
+// `PI_ROAM_PI_ENV_DAEMONS` (a copy has no cargo build).
+// Run by hand, not by `npm test`:
 //   node --conditions=source --disable-warning=ExperimentalWarning plugins/environments/test/mutations.ts
 
 import { type Mutation, mutate } from "../../../test/mutate.ts";
@@ -17,23 +17,40 @@ const KEEPER = [`${E}/test/keeper.test.ts`];
 const LOCAL_MODE = [`${E}/test/local-mode.test.ts`];
 const THIS_DEVICE = [`${E}/test/this-device.test.ts`];
 const LOCATION = ["plugins/harness/test/contract.test.ts"];
+const HOSTS = [`${E}/test/hosts.test.ts`];
 
 /** The mutations, one per rule. */
 const MUTATIONS: readonly Mutation[] = [
 	{
-		rule: "a machine's people use it from Participant",
+		rule: "a machine's people use it from Editor",
 		file: `${E}/contract.ts`,
-		find: 'use: { label: messages.message("tickUse"), for: "people", gives: ["read"], atLeast: participant },',
-		replace: 'use: { label: messages.message("tickUse"), for: "people", gives: ["read"], atLeast: viewer },',
+		find: 'use: { label: messages.message("tickUse"), for: "people", gives: ["read"], atLeast: editor, here: true },',
+		replace:
+			'use: { label: messages.message("tickUse"), for: "people", gives: ["read"], atLeast: participant, here: true },',
 		tests: CONTRACT,
 	},
 	{
 		rule: "a Viewer sees a machine but may not use it",
 		file: `${E}/contract.ts`,
-		find: 'use: { label: messages.message("tickUse"), for: "people", gives: ["read"], atLeast: participant },',
-		replace: 'use: { label: messages.message("tickUse"), for: "people", gives: ["read"], atLeast: viewer },',
+		find: 'use: { label: messages.message("tickUse"), for: "people", gives: ["read"], atLeast: editor, here: true },',
+		replace:
+			'use: { label: messages.message("tickUse"), for: "people", gives: ["read"], atLeast: viewer, here: true },',
 		tests: SERVER,
 		fails: "Read only for a Viewer",
+	},
+	{
+		rule: "a machine's Use is read at the place it is opened through: Editor there, hands-on",
+		file: `${E}/contract.ts`,
+		find: 'use: { label: messages.message("tickUse"), for: "people", gives: ["read"], atLeast: editor, here: true },',
+		replace: 'use: { label: messages.message("tickUse"), for: "people", gives: ["read"], atLeast: editor },',
+		tests: CONTRACT,
+	},
+	{
+		rule: "a row's access is the machine rule's: Use hands-on, Read watching",
+		file: `${E}/access.ts`,
+		find: 'return ticks?.includes("read") === true ? "read" : "none";',
+		replace: 'return "none";',
+		tests: [...RULE, ...MACHINES],
 	},
 	{
 		rule: "This device is made only by its plugin",
@@ -54,16 +71,16 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the keeper keeps one connection per machine for every caller",
 		file: `${E}/keeper.ts`,
-		find: "if (entry === undefined) return this.#connect(machine, connector, context);",
-		replace: "return this.#connect(machine, connector, context);",
+		find: "\t\tif (entry === undefined) {\n\t\t\t// The connector now",
+		replace: "\t\tif (true) {\n\t\t\t// The connector now",
 		tests: KEEPER,
 		fails: "a single connect for every caller",
 	},
 	{
 		rule: "a failed connect is not kept: the next reach tries again",
 		file: `${E}/keeper.ts`,
-		find: "// A failed connect is not kept: the next reach tries again.\n\t\t\t\tthis.#entries.delete(machine);",
-		replace: "// A failed connect is not kept: the next reach tries again.",
+		find: "// A failed connect is not kept (nor its gate): the next reach tries again.\n\t\t\t\tthis.#entries.delete(machine);",
+		replace: "// A failed connect is not kept (nor its gate): the next reach tries again.",
 		tests: KEEPER,
 		fails: "the reach after a failed connect",
 	},
@@ -94,8 +111,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the flag without a daemon refuses the start",
 		file: `${E}/local-mode.ts`,
-		find: 'if (daemon === undefined) throw new Error(NO_DAEMON);\n\t\treturn { kind: "pi-env", daemon };',
-		replace: 'return { kind: "pi-env", daemon: daemon ?? "" };',
+		find: "if (daemon === undefined) throw new Error(FLAG_NEEDS_DAEMON);",
+		replace: "",
 		tests: LOCAL_MODE,
 		fails: "the flag without a daemon throws",
 	},
@@ -106,6 +123,30 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "new classes.LocalExecutionEnv({ cwd, connection })",
 		tests: [...THIS_DEVICE, ...WORKER],
 		fails: "the remote path",
+	},
+	{
+		rule: "This device on Windows needs a daemon",
+		file: `${E}/local-mode.ts`,
+		find: 'if (platform === "win32") {',
+		replace: 'if (platform === "win32" && daemon !== undefined) {',
+		tests: LOCAL_MODE,
+		fails: "Windows without a daemon throws",
+	},
+	{
+		rule: "This device on Windows runs its commands in the daemon",
+		file: `${E}/local-mode.ts`,
+		find: "new classes.DaemonCommandsExecutionEnv({ cwd, connection })",
+		replace: "new classes.LocalExecutionEnv({ cwd, connection })",
+		tests: LOCAL_MODE,
+		fails: "Node's files, the daemon's commands",
+	},
+	{
+		rule: "This device with the daemon's commands is ready once the daemon answered",
+		file: `${E}/local-mode.ts`,
+		find: 'if (mode.kind !== "listing") await connection.info(signal);',
+		replace: 'if (mode.kind === "pi-env") await connection.info(signal);',
+		tests: LOCAL_MODE,
+		fails: "a daemon that can't start refuses them",
 	},
 	{
 		rule: "This device's listing mode is Node with the daemon's listFiles, on the worker",
@@ -132,9 +173,65 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "each closed once at the server's close",
 	},
 	{
+		rule: "the keeper never connects a machine its judgement holds back",
+		file: `${E}/keeper.ts`,
+		find: "\t\tif (this.#gates.get(machine) !== gate) throw gate.refusal ?? dropped(machine);\n\t\tlet entry",
+		replace: "\t\tlet entry",
+		tests: KEEPER,
+		fails: "refused while held back",
+	},
+	{
+		rule: "a machine's judgement holding it back drops its connection",
+		file: `${E}/keeper.ts`,
+		find: "if (refusal !== undefined && this.#gates.get(machine) === gate) this.#drop(machine, refusal);",
+		replace: "",
+		tests: KEEPER,
+		fails: "the connection closed while held back",
+	},
+	{
+		rule: "the keeper holds a machine's judgement only while it keeps its connection",
+		file: `${E}/keeper.ts`,
+		find: "\t\tconst gate = this.#gates.get(machine);\n\t\tif (gate !== undefined) this.#release(machine, gate, refusal);\n\t\tconst entry = this.#entries.get(machine);",
+		replace: "\t\tconst entry = this.#entries.get(machine);",
+		tests: KEEPER,
+		fails: "let go at the drop",
+	},
+	{
+		rule: "a reach waiting for the judgement is refused when the connection it joined is dropped meanwhile",
+		file: `${E}/keeper.ts`,
+		find: "\t\tif (this.#gates.get(machine) !== gate) throw gate.refusal ?? dropped(machine);\n",
+		replace: "",
+		tests: KEEPER,
+		fails: "refused as the connection's waiters are",
+	},
+	{
+		rule: "a reach finding its connector withdrawn once judged lets go of its judgement",
+		file: `${E}/keeper.ts`,
+		find: "\t\t\t\tthis.#releaseUnclaimed(machine, gate);\n\t\t\t\treturn undefined;",
+		replace: "\t\t\t\treturn undefined;",
+		tests: KEEPER,
+		fails: "the withdrawn reach's hold let go",
+	},
+	{
+		rule: "a reach resumed from the judgement stops counting as its waiter",
+		file: `${E}/keeper.ts`,
+		find: "\t\tgate.waiting--;\n\t\t// A judgement that refuses",
+		replace: "\t\t// A judgement that refuses",
+		tests: KEEPER,
+		fails: "the withdrawn reaches' hold let go",
+	},
+	{
+		rule: "the last reach leaving a gate no connection claims lets go of its judgement",
+		file: `${E}/keeper.ts`,
+		find: "this.#release(machine, gate, dropped(machine));",
+		replace: "void 0;",
+		tests: KEEPER,
+		fails: "the cancelled reach's hold let go",
+	},
+	{
 		rule: "a drop refuses the callers waiting on its connect at once",
 		file: `${E}/keeper.ts`,
-		find: "settle(entry, (waiter) => waiter.reject(dropped(machine)));",
+		find: "settle(entry, (waiter) => waiter.reject(refusal));",
 		replace: "",
 		tests: KEEPER,
 		fails: "the refusal at the drop",
@@ -191,9 +288,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the worker's folders share one daemon connection",
 		file: `${E}/local-mode.ts`,
-		find: "at: (cwd) => new classes.RemoteExecutionEnv({ connection, id: THIS_DEVICE_FILES, cwd }),",
-		replace:
-			"at: (cwd) =>\n\t\t\t\t\tnew classes.RemoteExecutionEnv({ connection: new classes.Connection({ command: [mode.daemon] }), id: THIS_DEVICE_FILES, cwd }),",
+		find: "at: (cwd) => daemonEnv(mode, connection, classes, cwd),",
+		replace: "at: (cwd) => daemonEnv(mode, new classes.Connection({ command: [mode.daemon] }), classes, cwd),",
 		tests: WORKER,
 		fails: "one daemon for both folders",
 	},
@@ -244,18 +340,11 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: MACHINES,
 	},
 	{
-		rule: "a row's usable is the machine rule's answer",
+		rule: "a row's access is the machine rule's answer for the list's audience",
 		file: `${E}/machines.ts`,
-		find: "const usable = machineAvailable(caller, answer);",
-		replace: "const usable = true;",
+		find: "access: accessOfTicks(audience, answer.ticks),",
+		replace: 'access: "use",',
 		tests: MACHINES,
-	},
-	{
-		rule: "useMachines answers the machines by name (in a browser)",
-		file: `${E}/contract.web.ts`,
-		find: "[...machines].sort(compareNames)",
-		replace: "machines",
-		tests: [`${E}/test/web.test.ts`],
 	},
 	{
 		rule: "a row's agentsWork is the Agents party's answer there",
@@ -265,13 +354,14 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: MACHINES,
 	},
 	{
-		rule: "the picker's rows are in id order",
+		rule: "the picker's rows are by folded name, then id",
 		file: `${E}/machines.ts`,
-		find: ".sort((a, b) => (a.machine < b.machine ? -1 : a.machine > b.machine ? 1 : 0))",
-		replace: "",
+		find: "compare(a.sortName, b.sortName) || compare(a.machine, b.machine)",
+		replace: "compare(a.machine, b.machine)",
 		tests: MACHINES,
-		fails: "the machines by id",
+		fails: "alpha (two, by id), Éclair, This device, Zed",
 	},
+
 	{
 		rule: "the picker admits only a caller present in the workspace",
 		file: `${E}/machines.ts`,
@@ -289,16 +379,33 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the part gives an environment only on a machine held with Work",
 		file: `${E}/worker.ts`,
-		find: 'held.thing === machine && held.granted.has("work") && envs.value.has(held.kind)',
-		replace: "held.thing === machine && envs.value.has(held.kind)",
+		find: 'held.thing === machine && held.granted.has("work")',
+		replace: "held.thing === machine",
 		tests: WORKER,
 	},
 	{
-		rule: "the part gives no environment for a kind with no entry on the worker",
+		rule: "a missing foreign kind does not wait for an entry",
 		file: `${E}/worker.ts`,
-		find: 'held.thing === machine && held.granted.has("work") && envs.value.has(held.kind)',
-		replace: 'held.thing === machine && held.granted.has("work")',
-		tests: WORKER,
+		find: "if (held.kind !== ThisDevice.name) return undefined;",
+		replace: "",
+		tests: [`${E}/test/e2e.test.ts`],
+		fails: "an absent foreign kind does not wait",
+	},
+	{
+		rule: "a lookup waits for This device's new entry",
+		file: `${E}/worker.ts`,
+		find: "while (entry === undefined) {",
+		replace: "if (entry === undefined) return undefined;\n\t\t\twhile (entry === undefined) {",
+		tests: [`${E}/test/e2e.test.ts`],
+		fails: "the lookup gets the new environment",
+	},
+	{
+		rule: "Work is checked again after the wait for This device",
+		file: `${E}/worker.ts`,
+		find: "if (!worksNow(held)) return undefined;",
+		replace: "",
+		tests: [`${E}/test/e2e.test.ts`],
+		fails: "Work withdrawn while waiting",
 	},
 	{
 		rule: "nothing held gives no environment, only the prompt",
@@ -310,15 +417,15 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "with no environment the prompt says no machine is available",
 		file: `${E}/worker.ts`,
-		find: "if (env === undefined) return NO_MACHINE;",
-		replace: "if (env === undefined) return undefined;",
+		find: "\t\t\t\treturn kept ?? NO_MACHINE;\n",
+		replace: "\t\t\t\treturn kept;\n",
 		tests: WORKER,
 	},
 	{
 		rule: "the prompt names the machine of the request's own environment",
 		file: `${E}/worker.ts`,
-		find: "given.set(env, held.ref.name.value);",
-		replace: "given.set(env, things[0]!.ref.name.value);",
+		find: "machine: held.ref.name.value,",
+		replace: "machine: things[0]!.ref.name.value,",
 		tests: WORKER,
 	},
 	{
@@ -331,9 +438,24 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the reference's current Work decides at the call",
 		file: `${E}/worker.ts`,
-		find: 'held.ref.state.value.kind !== "live" || !held.ref.granted.has("work")',
-		replace: "false",
+		find: "if (held === undefined || !worksNow(held)) return undefined;",
+		replace: "if (held === undefined) return undefined;",
 		tests: WORKER,
+	},
+	{
+		rule: "the reference's current Work decides at a program's start",
+		file: `${E}/worker.ts`,
+		find: "Promise<MachineProcess> {\n\tconst entry = envs.value.get(held.kind);\n\tif (entry === undefined || !worksNow(held))",
+		replace: "Promise<MachineProcess> {\n\tconst entry = envs.value.get(held.kind);\n\tif (entry === undefined)",
+		tests: WORKER,
+	},
+	{
+		rule: "the reference's current Work decides at a request's leaving",
+		file: `${E}/worker.ts`,
+		find: "Promise<Response> {\n\tconst entry = envs.value.get(held.kind);\n\tif (entry === undefined || !worksNow(held))",
+		replace: "Promise<Response> {\n\tconst entry = envs.value.get(held.kind);\n\tif (entry === undefined)",
+		tests: WORKER,
+		fails: "a request after Work went is refused",
 	},
 	{
 		rule: "This device registers on the worker",
@@ -352,10 +474,57 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "a location's folder is a full path",
-		file: "src/api/v1/ids.ts",
-		find: 'str<FolderPath>({ min: 1, max: 4096, pattern: "^/" })',
+		file: "src/api/v1/shared/ids.ts",
+		find: "str<FolderPath>({ min: 1, max: 4096, pattern: PLACED_PATH_PATTERN })",
 		replace: "str<FolderPath>({ min: 1, max: 4096 })",
 		tests: LOCATION,
+	},
+	{
+		rule: "a machine's home is its kept host's",
+		file: `${E}/keeper.ts`,
+		find: "?.home ??",
+		replace: "?.home &&",
+		tests: KEEPER,
+		fails: "the box's home",
+	},
+	{
+		rule: "This device's home is the server option's",
+		file: `${E}/this-device.ts`,
+		find: "\t\tenv,\n\t\thome,\n\t\thidden,",
+		replace: "\t\tenv,\n\t\thome: dataDir,\n\t\thidden,",
+		tests: HOSTS,
+		fails: "This device's home: the server option's",
+	},
+	{
+		rule: "the machine kinds' connectors are version 4 (a host has its home, its fetch and its uploads)",
+		file: `${E}/contract.server.ts`,
+		find: "// A connector's host has `home`, `fetch` and `uploads`.\n\t{ version: 4 },",
+		replace: "{ version: 3 },",
+		tests: RULE,
+		fails: "no version 3 connector",
+	},
+	{
+		rule: "the keeper's registry is version 4 (a reached host has its home, its fetch and its uploads)",
+		file: `${E}/contract.server.ts`,
+		find: "// A reached host has `home`, `fetch` and `uploads`.\n\tversion: 4,",
+		replace: "version: 3,",
+		tests: RULE,
+		fails: "the reader waiting on version 3",
+	},
+	{
+		rule: "the machine line shown last stays while the conversation's machine still loads (kv-audit F3)",
+		file: `${E}/worker.ts`,
+		find: '? shownText(shown, "machine") : undefined',
+		replace: "? undefined : undefined",
+		tests: [`${E}/test/worker.test.ts`],
+	},
+	{
+		rule: "the keeper's place refuses a folder the machine doesn't have",
+		file: `${E}/keeper.ts`,
+		find: "if (placed.ok) return placed.value;",
+		replace: "return placed.ok ? placed.value : (path as never);",
+		tests: ["plugins/sessions/test/session-tools.test.ts"],
+		fails: "a folder missing on the machine refused",
 	},
 ];
 

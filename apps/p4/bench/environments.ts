@@ -7,11 +7,11 @@
 // machine part's `env` per call (the held machine found, its kind's entry asked) beside a direct `new
 // NodeExecutionEnv`. The keeper of machine connections: a reach of This device on its kept connection, and the heap one
 // kept connection holds (boxes on a stand-in connector, each reached once through `reachMachine`: the keeper's entry,
-// the stand-in's host and what the reach leaves). This device through pi-env's daemon (`P4_LOCAL_PI_ENV=1`): its cold
-// start to `hello`, the heap a started connection holds, a command's round trip and a 1 MiB read on Node and through
-// the daemon, and a walk of apps/p4 (`node_modules` skipped, `.gitignore` not read): `listFiles` through the daemon
-// beside a walk on Node with `openDirReader`. It needs this machine's daemon: `npm run build:daemon` in packages/env,
-// or `P4_PI_ENV_DAEMONS`. Run from apps/p4 with Node 26, through heavy.sh bench:
+// the stand-in's host and what the reach leaves). This device through pi-env's daemon (`PI_ROAM_LOCAL_PI_ENV=1`): its
+// cold start to `hello`, the heap a started connection holds, a command's round trip and a 1 MiB read on Node and
+// through the daemon, and a walk of apps/p4 (`node_modules` skipped, `.gitignore` not read): `listFiles` through the
+// daemon beside a walk on Node with `openDirReader`. It needs this machine's daemon: `npm run build:daemon` in
+// packages/env, or `PI_ROAM_PI_ENV_DAEMONS`. Run from apps/p4 with Node 26, on an otherwise idle machine:
 //   node --conditions=source --disable-warning=ExperimentalWarning bench/environments.ts
 
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -23,39 +23,35 @@ import { runInNewContext } from "node:vm";
 import {
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
-	type MachineId,
-	Machines,
-	MachineV1,
 	type P4Principal,
 	type PluginFacet,
 	type Reference,
+	type Source,
 	type ThingId,
-	ThisDevice,
 	until,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
+import { type MachineId, Machines, MachineV1, ThisDevice } from "@earendil-works/p4/v1/environments";
 import {
 	Connection,
 	LocalExecutionEnv,
-	MachineConnections,
 	makeThing,
 	OneThing,
 	piEnvDaemons,
 	RemoteExecutionEnv,
-	reachMachine,
 	Things,
 } from "@earendil-works/p4/v1/server";
+import { MachineConnections, reachMachine } from "@earendil-works/p4/v1/server/environments";
 import { ids, testPlugin } from "@earendil-works/p4/v1/testing";
-import { type InterfaceHeld, NodeExecutionEnv, type SessionObjects } from "@earendil-works/p4/v1/worker";
+import { NodeExecutionEnv } from "@earendil-works/p4/v1/worker";
+import { InterfaceHarnessParts, type InterfaceHeld, type SessionObjects } from "@earendil-works/p4/v1/worker/harness";
 import environmentsServer from "../plugins/environments/server.ts";
-import { BOXES, BoxConnects, connectedBoxes, TestBox } from "../plugins/environments/test/test-machine.ts";
-import { ThingsStore } from "../plugins/things/contract.server.ts";
-import type { Source } from "../plugins/things/contract.ts";
-import { NO_PARENT } from "../plugins/things/tables.ts";
-import { Board } from "../plugins/things/test/kinds.ts";
-import { type Recording, type World, world } from "../plugins/things/test/world.ts";
-import { InterfaceHarnessParts } from "../plugins/things/thing-harness.ts";
-import thingsWorker from "../plugins/things/worker.ts";
+import thingsWorker from "../plugins/harness/thing-parts.ts";
+import { ThingsStore } from "../src/things/contract.server.ts";
+import { NO_PARENT } from "../src/things/tables.ts";
+import { BOXES, BoxConnects, connectedBoxes, TestBox } from "../test/test-machine.ts";
+import { Board, TestArea } from "../test/things/kinds.ts";
+import { type Recording, type World, world } from "../test/things/world.ts";
 import { benchResults } from "./support/result.ts";
 
 const results = benchResults("environments");
@@ -69,7 +65,7 @@ const KEPT = results.runs(1_000, 100);
 const WALK_PAGE = 256;
 const BOARDS = 200;
 const BY: Source = { kind: "plugin", plugin: ids.plugin("bench") };
-const ENVIRONMENTS: PluginFacet<P4Principal> = { name: "p4.environments", facet: environmentsServer };
+const ENVIRONMENTS: PluginFacet<P4Principal> = { name: "pi.environments", facet: environmentsServer };
 
 // The pickers' heap is read after full collections, as `bench:compare` runs the bench without flags.
 setFlagsFromString("--expose-gc");
@@ -98,7 +94,7 @@ async function seeded(recording: Recording, persons: number): Promise<Seeded> {
 	const store = await w.host.get(ThingsStore, {}, context);
 	const pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items[0]!.workspace;
 	const team = await store.makeWorkspace(
-		{ kind: ids.kind("p4.things.plain"), workspace: pi, name: "Team", input: {}, by: BY },
+		{ kind: TestArea.name, workspace: pi, name: "Team", input: {}, by: BY },
 		context,
 	);
 	for (let i = 0; i < BOARDS; i++)
@@ -144,7 +140,7 @@ function picking<T>(
 async function holdMachines(ctx: Ctx<P4Principal>, workspace: WorkspaceId): Promise<Reference<typeof Machines>> {
 	const picker = await ctx.get(Machines, { workspace });
 	(await picker.machines.watch(ctx)).start(async () => {});
-	await until(picker.machines, (rows) => rows.length > 0, ctx);
+	await until(picker.machines, ({ rows }) => rows.length > 0, ctx);
 	return picker;
 }
 
@@ -161,14 +157,14 @@ for (let round = 0; round < ROUNDS; round++) {
 		await roleOf(timed, person, "viewer");
 		await until(
 			picker.machines,
-			(rows) => rows.some(({ machine, usable }) => machine === timed.device && !usable),
+			({ rows }) => rows.some(({ machine, access }) => machine === timed.device && access !== "use"),
 			ctx,
 		);
 		changes.push(performance.now() - changed);
 		await roleOf(timed, person, "editor");
 		await until(
 			picker.machines,
-			(rows) => rows.some(({ machine, usable }) => machine === timed.device && usable),
+			({ rows }) => rows.some(({ machine, access }) => machine === timed.device && access === "use"),
 			ctx,
 		);
 		picker.release();
@@ -217,7 +213,7 @@ const runs = await picking(counted, counted.persons[0]!, async (picker, ctx) => 
 	await roleOf(counted, counted.persons[0]!, "viewer");
 	await until(
 		picker.machines,
-		(rows) => rows.some(({ machine, usable }) => machine === counted.device && !usable),
+		({ rows }) => rows.some(({ machine, access }) => machine === counted.device && access !== "use"),
 		ctx,
 	);
 	picker.release();
@@ -229,7 +225,7 @@ await counted.w.close(context);
 // The machine part's `env` per call on a worker, beside a direct `new NodeExecutionEnv`.
 const worker = await testPlugin(
 	new URL("../plugins/environments/", import.meta.url).pathname,
-	{ kind: "worker", session: ids.session("s1"), stubs: [{ name: "p4.things", facet: thingsWorker }] },
+	{ kind: "worker", session: ids.session("s1"), stubs: [{ name: "pi.things", facet: thingsWorker }] },
 	context,
 );
 const parts = await until(
@@ -299,12 +295,12 @@ for (const machine of keptBoxes) await reachMachine(boxThings, boxKeep, boxPi, m
 results.perOperation("the keeper: the heap one kept connection holds", [((await heap()) - keptBefore) / KEPT]);
 await boxed.close(context);
 
-// This device through pi-env's daemon (`P4_LOCAL_PI_ENV=1`), against Node: the daemon's cold start to its `hello` (what
-// a connect under the flag waits for), the heap a started connection holds on the server, and the agent's tools' and
-// Files' common operations either way.
+// This device through pi-env's daemon (`PI_ROAM_LOCAL_PI_ENV=1`), against Node: the daemon's cold start to its `hello`
+// (what a connect under the flag waits for), the heap a started connection holds on the server, and the agent's tools'
+// and Files' common operations either way.
 const daemon = piEnvDaemons().local;
 if (daemon === undefined)
-	throw new Error("bench: no pi-env daemon: set P4_PI_ENV_DAEMONS, or run npm run build:daemon");
+	throw new Error("bench: no pi-env daemon: set PI_ROAM_PI_ENV_DAEMONS, or run npm run build:daemon");
 const colds: number[] = [];
 for (let round = 0; round < ROUNDS; round++) {
 	const connection = new Connection({ command: [daemon] });

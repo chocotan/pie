@@ -1,10 +1,9 @@
-// What p4 is to its base, its API and its tests: its API (the package and its versions), its facet kinds, and its
-// principals (decisions "The principal is identity only", 2026-11-13, and "The owner is a person", 2026-11-22): who
-// someone is, never what they may do. What a person may do, being the owner among it, is data of apps and plugins,
+// What p4 is to its base, its API and its tests: its API package and versions, its facet kinds and its principals.
+// A principal is who someone is, never what they may do: that (being the owner among it) is data of apps and plugins,
 // read live by admissions. The API's modules ship this file.
 
 import { lit, obj, opt, type Static, str, union } from "@earendil-works/chord";
-import { type CallerKey, PersonId, SessionId, SignInId } from "./api/v1/ids.ts";
+import { type CallerKey, PersonId, SessionId, SignInId } from "./api/v1/shared/ids.ts";
 
 /**
  * Who someone is in p4: a person (an owner is one: their row in the things store has the owner flag), a session's
@@ -27,12 +26,14 @@ export const API = { name: "@earendil-works/p4", versions: ["v1"] } as const;
  * The facet kinds a plugin may have: one file per kind (`server.ts`, `worker.ts`, `web.tsx`), each with its host
  * packages. A web facet gets React and Elanor from the page (one instance each, the versions p4 ships), so a third
  * party's plugin type-checks against them and inlines neither. Icons are not a host package: the whole set would be
- * 695 KB gzipped in every page; `/v1/web` re-exports the icons p4 offers by name. React DOM and the Base UI parts
+ * 695 KB gzipped in every page; `/v1/web` exports the icons p4 offers by name. React DOM and the Base UI parts
  * Elanor is built on (Elanor's own copy, the version p4 pins with it) come from the page too: a plugin's own copy of
  * either has its own React contexts, which Elanor's components around it cannot reach (a Base UI part from a second
  * copy inside an Elanor collapsible or dropdown finds no root). Marked, the markdown lexer, too: a built-in plugin has
- * no packages of its own. A further Base UI part or React DOM entry point is never a plugin's own dependency (bundled,
- * it is a second copy): it is added here, a base change.
+ * no packages of its own. Elanor's Markdown too (its components and its parser, which take the page's Marked as their
+ * peer), which holds Elanor's components and React's contexts the same way. A further Base UI part or React DOM entry
+ * point is never a plugin's own dependency (bundled, it is a second copy; Chord's build refuses it): it is added here, a
+ * base change.
  */
 export const KINDS = {
 	server: { platform: "node", hostPackages: ["@earendil-works/p4/v1", "@earendil-works/p4/v1/server"] },
@@ -42,19 +43,22 @@ export const KINDS = {
 		hostPackages: [
 			"@earendil-works/p4/v1",
 			"@earendil-works/p4/v1/web",
+			"@earendil-works/p4/v1/web/kit",
 			"react",
 			"react/jsx-runtime",
 			"react-dom",
+			"react-dom/client",
 			"@earendil-works/elanor-react",
 			"marked",
+			"@earendil-works/elanor-markdown/core",
+			"@earendil-works/elanor-markdown/react",
 			"@base-ui/react/accordion",
+			"@base-ui/react/autocomplete",
 			"@base-ui/react/button",
 			"@base-ui/react/collapsible",
 			"@base-ui/react/context-menu",
-			"@base-ui/react/merge-props",
 			"@base-ui/react/popover",
 			"@base-ui/react/tooltip",
-			"@base-ui/react/use-render",
 		],
 	},
 } as const;
@@ -89,7 +93,7 @@ export function callerKey(principal: P4Principal): CallerKey {
  * Where a page keeps its sign-in's token (`localStorage`, origin-scoped: scheme, host and port), which a
  * sign-in provider's route answers and the page sends as its link's subprotocol.
  */
-export const SIGN_IN_STORAGE = "p4.sign-in";
+export const SIGN_IN_STORAGE = "pi.sign-in";
 
 /**
  * The attribute the page's head sets on `<html>` when it read no sign-in in `SIGN_IN_STORAGE` and so ran the plugins'
@@ -113,17 +117,40 @@ export function forgetSignIn(token: string): void {
 	if (localStorage.getItem(SIGN_IN_STORAGE) === token) localStorage.removeItem(SIGN_IN_STORAGE);
 }
 
-/** The subprotocol a page offers first, which the server answers (so the token's own subprotocol is never echoed). */
+/**
+ * The subprotocol a page offers first, which the server answers (so the token's own subprotocol is never echoed). The
+ * server answers whichever name a link offers first, `pi-roam` too; the page offers `p4` only so that the name changes
+ * with step 2 of the rename (`docs/install.md`, "Open").
+ */
 export const LINK_PROTOCOL = "p4";
 
-/** The prefix of the subprotocol that carries a page's token: `p4.token.<token>`. */
-export const TOKEN_PROTOCOL = "p4.token.";
+/** The prefix of the subprotocol that carries a page's token: `pi.token.<token>`. */
+export const TOKEN_PROTOCOL = "pi.token.";
+
+/**
+ * Where the base's own routes live (the page's sign-in check, signing in and out, the invite page): `/_pi-roam/` and
+ * below. Plugins' routes live under `/x/<plugin>/`.
+ */
+export const BASE_PREFIX = "/_pi-roam/";
+
+/**
+ * The base routes' old prefix, served too (`baseRoutes`): the owner link points there and a relay's shell opens its
+ * sign-in there until step 2 of the rename, the desktop apps of step 1 ask there, and invite links made and pages
+ * loaded before the upgrade ask there. It goes in step 3 (`docs/install.md`, "Open").
+ */
+export const OLD_BASE_PREFIX = "/_p4/";
+
+/**
+ * Where an invite link points (`Workspace.invite` answers it, the secret after `#`): the base's address of an invite;
+ * the sign-in plugin serves the page behind it and the redemption it posts.
+ */
+export const INVITE_PATH = `${BASE_PREFIX}invite/`;
 
 /** The base's route a page asks whether its token still signs it in, before it reconnects: 401 once it doesn't. */
-export const SIGNED_IN_PATH = "/_p4/signed-in";
+export const SIGNED_IN_PATH = `${BASE_PREFIX}signed-in`;
 
 /**
  * The sign-in plugin's route a page signs out at: it ends the sign-in the request is authenticated as (204), so the
  * answer arrives over HTTP while that sign-in's links close.
  */
-export const SIGN_OUT_PATH = "/_p4/sign-out";
+export const SIGN_OUT_PATH = `${BASE_PREFIX}sign-out`;

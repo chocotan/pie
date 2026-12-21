@@ -4,38 +4,40 @@
 // else 400), put in as the link says and signed in (a token the page keeps, no cookie), the link spent; a browser
 // signed in as a person who exists is put in as that person and keeps its sign-in (no token answered, no new
 // sign-in); either opens the workspace at its full path from Pi; a one-use link whose new person's sign-in was not
-// issued yet signs that same person in on the next post; a refused link answers 403 and writes nothing.
+// issued yet signs that same person in on the next post; a refused link answers 403 and writes nothing. The page and
+// its post are served under the base routes' old prefix too, the page naming its addresses there.
 
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
 	BACKGROUND_CONTEXT as context,
+	INVITE_PATH,
+	type Party,
 	type PersonId,
 	partyKey,
-	type Reference,
+	type Source,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { ids } from "@earendil-works/p4/v1/testing";
-import { INVITE_PATH, ThingsStore } from "../../things/contract.server.ts";
-import type { Party, Source } from "../../things/contract.ts";
+import { ids, type TestThings, thingsStore } from "@earendil-works/p4/v1/testing";
+import { TestArea } from "../../../test/things/kinds.ts";
 import { SignIns } from "../contract.server.ts";
 import { request, SIGN_IN, type SignInWorld, signInWorld } from "./support.ts";
 
 const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 let w: SignInWorld;
-let store: Reference<typeof ThingsStore>;
+let store: TestThings;
 let family: WorkspaceId;
 let pi: WorkspaceId;
 let anna: PersonId;
 
 beforeEach(async () => {
 	w = await signInWorld(context);
-	store = await w.host.get(ThingsStore, {}, context);
-	pi = (await store.workspaces.children.page({ parent: ids.workspace("") }, 1, context)).items[0]!.workspace;
+	store = await thingsStore(w.host, context);
+	pi = store.pi;
 	family = await store.makeWorkspace(
-		{ kind: ids.kind("p4.things.plain"), workspace: pi, name: "Family", input: {}, by: BY },
+		{ kind: TestArea.name, workspace: pi, name: "Family", input: {}, by: BY },
 		context,
 	);
 	anna = await store.createPerson({ name: "Anna", madeBy: BY }, context);
@@ -46,8 +48,11 @@ beforeEach(async () => {
 
 afterEach(() => w.close(context));
 
+/** The invite address under the base routes' old prefix, served too until step 3 of the rename. */
+const OLD_INVITE_PATH = "/_p4/invite/";
+
 /** A trigger failing every new sign-in's row: a sign-in that can't be issued (a full disk, say). */
-const FAIL_SIGN_INS = `CREATE TRIGGER fail_sign_ins BEFORE INSERT ON "p4.sign-in.sign-ins:p4.sign-in.sign-ins"
+const FAIL_SIGN_INS = `CREATE TRIGGER fail_sign_ins BEFORE INSERT ON "pi.sign-in.sign-ins:pi.sign-in.sign-ins"
 	BEGIN SELECT RAISE(ABORT, 'no sign-in'); END`;
 
 /** A one-use member link into Family, made by Anna with the note "for Leo": its token. */
@@ -85,16 +90,36 @@ describe("the invite link's page", () => {
 		assert.ok(html.includes("Bearer "));
 	});
 
-	it("has the name form and links the page's stylesheets and its own, served beside it", async () => {
+	it("is served with the token in its path too, which the page reads when there is no fragment", async () => {
+		const page = await w.fetch(request(`${INVITE_PATH}inv1.s3cret`));
+		assert.equal(page.status, 200);
+		const html = await page.text();
+		assert.ok(
+			html.includes(`location.hash.slice(1) || location.pathname.slice(${JSON.stringify(INVITE_PATH)}.length)`),
+		);
+	});
+
+	it("has the name form and links the page's stylesheets under its address and its own, served beside it", async () => {
 		const html = await (await w.fetch(request(INVITE_PATH))).text();
 		assert.ok(html.includes("<form id=join hidden>") && html.includes("Your name"));
-		for (const href of ["/tokens.css", "/fonts/inter/index.css", "link.css"]) {
+		for (const href of [`${INVITE_PATH}tokens.css`, `${INVITE_PATH}fonts/elanor/niphra-sans.css`, "link.css"]) {
 			assert.ok(html.includes(`<link rel="stylesheet" href="${href}">`), href);
 		}
 		const sheet = await w.fetch(request(`${INVITE_PATH}link.css`));
 		assert.equal(sheet.status, 200);
 		assert.equal(sheet.headers.get("content-type"), "text/css; charset=utf-8");
 		assert.ok((await sheet.text()).includes("var(--semantic-color-background-canvas)"));
+	});
+
+	// Served until step 3 of the rename, for invite links made and invite pages loaded before the upgrade.
+	it("is served under the old prefix too, naming its post, its token's path and its stylesheets there", async () => {
+		const html = await (await w.fetch(request(`${OLD_INVITE_PATH}inv1.s3cret`))).text();
+		assert.ok(html.includes(`location.pathname.slice(${JSON.stringify(OLD_INVITE_PATH)}.length)`));
+		assert.ok(html.includes(`fetch(${JSON.stringify(OLD_INVITE_PATH)}, { method: 'POST'`));
+		assert.ok(html.includes(`<link rel="stylesheet" href="${OLD_INVITE_PATH}tokens.css">`));
+		assert.equal((await w.fetch(request(`${OLD_INVITE_PATH}link.css`))).status, 200);
+		const posted = await w.fetch(request(OLD_INVITE_PATH, { method: "POST", body: { token: await link() } }));
+		assert.deepEqual(await posted.json(), { ask: { note: "for Leo" } });
 	});
 });
 
@@ -134,6 +159,35 @@ describe("a refused link names its reason", () => {
 		const token = await link();
 		await store.setArchived({ parent: pi, workspace: family, archived: true }, context);
 		assert.deepEqual(await refusal(token), { status: 403, body: { refused: "gone" } }, "gone");
+	});
+});
+
+describe("a refused link in a browser still signed in", () => {
+	it("names the person besides the reason: a spent link, an expired one", async (t) => {
+		const leo = await store.createPerson({ name: "Leo", madeBy: BY }, context);
+		const kept = await (await w.host.get(SignIns, {}, context)).issue(
+			{ person: leo, name: "Leo", provider: "test", subject: leo, label: "t", kind: "browser" },
+			context,
+		);
+		const refusal = async (token: string) => {
+			const answer = await post(token, { signIn: kept.token });
+			return { status: answer.status, body: await answer.json() };
+		};
+		const token = await link();
+		assert.equal((await post(token, { name: "Mia" })).status, 200);
+		assert.deepEqual(
+			await refusal(token),
+			{ status: 403, body: { refused: "invalid", signedIn: "Leo" } },
+			"a refused invite names the person still signed in",
+		);
+		const { link: short } = await store.createInvite(
+			{ workspace: family, role: "editor", expires: 60_000, by: { kind: "person", person: anna } },
+			context,
+		);
+		const later = Date.now() + 60_001;
+		t.mock.method(Date, "now", () => later);
+		assert.deepEqual(await refusal(short), { status: 403, body: { refused: "expired", signedIn: "Leo" } });
+		assert.ok(!putIn().includes(partyKey({ kind: "person", person: leo })), "Leo is not put in");
 	});
 });
 
@@ -277,7 +331,7 @@ describe("redeeming through the provider", () => {
 		const database = new DatabaseSync(w.path);
 		try {
 			database.exec(
-				`CREATE TRIGGER fail_spend BEFORE DELETE ON "p4.things.store:p4.things.invites"
+				`CREATE TRIGGER fail_spend BEFORE DELETE ON "pi.things.store:pi.things.invites"
 				BEGIN SELECT RAISE(ABORT, 'no spend'); END`,
 			);
 			assert.equal(
@@ -372,7 +426,7 @@ describe("a link to one thing", () => {
 		assert.equal(await opened(link), `/w/${pi}/${family}/t/${plan}`);
 		// Made from a workspace below the thing's home: it opens at the home all the same.
 		const kids = await store.makeWorkspace(
-			{ kind: ids.kind("p4.things.plain"), workspace: family, name: "Kids", input: {}, by: BY },
+			{ kind: TestArea.name, workspace: family, name: "Kids", input: {}, by: BY },
 			context,
 		);
 		const below = await store.createInvite({ workspace: kids, target: plan, role: "viewer", uses: 3, by }, context);

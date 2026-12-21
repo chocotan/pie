@@ -1,23 +1,28 @@
-// The AGENTS.md files kind's page parts: its make form (`AgentsFilesMake`: the sheet's name first, then the switches,
-// starting from the AGENTS.md files it overrides when the sheet gives one ("Override here", or "+ New" where one
-// applies from above), else all on; its submit hands all three on) and its Settings part (`AgentsFilesSettings`: a
-// short note and the switches, shown to a reader and turned by a caller with Edit, each turn saved at once, unless the
-// host shows the part read-only). One column, desktop and phone alike.
+// The AGENTS.md files kind's make form (`AgentsFilesMake`) and Settings part (`AgentsFilesSettings`).
+// The make form starts from the switches of the AGENTS.md files it overrides when the sheet gives one, else all on.
+// The files listed under the switches are held as the person (the machine rule decides), and only under the thing in
+// effect at the place as the reader sees it: under another thing (a nearer one overrides it), one line says so.
 
-import { Button, SelectionControlAndLabel, Stack, Switch, Text } from "@earendil-works/elanor-react";
-import { type ThingId, withTicks } from "@earendil-works/p4/v1";
+import { Stack } from "@earendil-works/elanor-react";
+import type { ThingId } from "@earendil-works/p4/v1";
 import {
 	type MakeProps,
-	type ReadOf,
+	RowHeading,
+	RowList,
+	RowNote,
+	TextRow,
 	type ThingSettingsProps,
-	useAction,
+	useHeld,
+	useMakeState,
 	useMessages,
 	useOverriddenStart,
-	useWatch,
 } from "@earendil-works/p4/v1/web";
-import { useState } from "react";
+import { memo, useState } from "react";
+import { AgentsFilesList, applied } from "./agents-files-list.ts";
 import { AgentsFilesKind, type AgentsFilesSwitches } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { type ListAt, type PlaceLine, PlaceList } from "./place-location.tsx";
+import { SourceRows } from "./switches-form.tsx";
 
 /** What the make form hands over. */
 type Props = MakeProps<AgentsFilesSwitches>;
@@ -25,104 +30,138 @@ type Props = MakeProps<AgentsFilesSwitches>;
 /** What a new AGENTS.md files thing starts with when it overrides none: every switch on. */
 const ALL_ON: AgentsFilesSwitches = { serverGlobal: true, machineGlobal: true, workingFolder: true };
 
-/**
- * The make form: the switches starting from the AGENTS.md files it overrides when given, else all on; the sheet's name
- * first, its submit hands the three switches on.
- */
+/** The make form: the switches starting from the AGENTS.md files it overrides when given, else all on. */
 export function AgentsFilesMake({ overrides, ...props }: Props) {
 	return overrides === undefined ? <MakeForm {...props} start={ALL_ON} /> : <FromThing {...props} thing={overrides} />;
 }
 
 /**
- * The make form starting from `thing`'s switches (the AGENTS.md files it overrides), as `useOverriddenStart` keeps them:
- * the first read, also once they can't be read any more, or every switch on where they can't be read from the start.
+ * The make form starting from `thing`'s switches (the AGENTS.md files it overrides), as `useOverriddenStart` keeps
+ * them: the first read, also once they stop being readable, or every switch on where they can't be read from the start.
  */
 function FromThing({ thing, ...props }: Props & { readonly thing: ThingId }) {
-	const { start } = useOverriddenStart(AgentsFilesKind, props.workspace, thing, useSwitches, ALL_ON);
+	const { start } = useOverriddenStart(
+		AgentsFilesKind,
+		props.workspace,
+		thing,
+		FILE_SWITCHES,
+		({ serverGlobal, machineGlobal, workingFolder }) => ({ serverGlobal, machineGlobal, workingFolder }),
+		ALL_ON,
+	);
 	return start === undefined ? null : <MakeForm {...props} start={start} />;
 }
 
-/** The three switches, as Read gives them; `undefined` until all three are in. */
-function useSwitches(read: ReadOf<typeof AgentsFilesKind> | undefined): AgentsFilesSwitches | undefined {
-	const serverGlobal = useWatch(read?.serverGlobal);
-	const machineGlobal = useWatch(read?.machineGlobal);
-	const workingFolder = useWatch(read?.workingFolder);
-	return serverGlobal === undefined || machineGlobal === undefined || workingFolder === undefined
-		? undefined
-		: { serverGlobal, machineGlobal, workingFolder };
-}
-
-/** The make form over the switches `start`: the name first, the switches, the submit. */
-function MakeForm({ name, submit, blocked, onReady, start }: Props & { readonly start: AgentsFilesSwitches }) {
-	// The person's turns, starting from `start`.
-	const [shown, setShown] = useState(start);
-	return (
-		<Stack gap="small">
-			{name}
-			<Switches onTurn={(switch_, on) => setShown({ ...shown, [switch_]: on })} values={shown} />
-			<div>
-				<Button data-agents-files-make disabled={blocked} onClick={() => onReady(shown)} type="button">
-					{submit}
-				</Button>
-			</div>
-		</Stack>
-	);
-}
-
-/** The Settings part: the note and the switches, turned with Edit where the part isn't read-only; nothing without Read. */
-export function AgentsFilesSettings({ ref, readOnly }: ThingSettingsProps<typeof AgentsFilesKind>) {
+/** The make form over the switches `start`: the note and the switches, each turn telling the frame. */
+function MakeForm({ blocked, onState, start, prefill }: Props & { readonly start: AgentsFilesSwitches }) {
 	const { t } = useMessages(messages);
-	const action = useAction();
-	// `undefined` without Read (Edit gives it).
-	const read = withTicks(ref, "read");
-	const serverGlobal = useWatch(read?.serverGlobal);
-	const machineGlobal = useWatch(read?.machineGlobal);
-	const workingFolder = useWatch(read?.workingFolder);
-	const edit = readOnly ? undefined : withTicks(ref, "edit");
-	if (serverGlobal === undefined || machineGlobal === undefined || workingFolder === undefined) return null;
-	const set = edit?.set;
+	const [shown, setShown] = useState(() => ({ ...start, ...prefill }));
+	useMakeState(onState, () => ({ kind: "ready", input: shown }), [shown]);
 	return (
-		<Stack gap="xSmall">
-			<Text data-agents-files-note>{t("agentsFilesNote")}</Text>
-			<Switches
-				disabled={action.pending}
-				onTurn={set === undefined ? undefined : (name, on) => action.run((ctx) => set({ [name]: on }, ctx))}
-				values={{ serverGlobal, machineGlobal, workingFolder }}
+		<div data-agents-files-make="">
+			<RowNote>{t("agentsFilesNote")}</RowNote>
+			<SourceRows
+				names={FILE_SWITCHES}
+				prefix="agents-files"
+				label={(name) => t(name)}
+				values={shown}
+				kind="draft"
+				blocked={blocked}
+				onTurn={(name, on) => setShown({ ...shown, [name]: on })}
 			/>
-			{action.error === undefined ? null : <Text role="alert">{action.error}</Text>}
+		</div>
+	);
+}
+
+/**
+ * The Settings part: the note and the switches, turned with Edit where the part isn't read-only, then the files they
+ * give at the place shown; nothing without Read.
+ */
+export function AgentsFilesSettings({
+	workspace,
+	thing,
+	held,
+	readOnly,
+}: ThingSettingsProps<typeof AgentsFilesKind, typeof FILE_SWITCHES>) {
+	const { t } = useMessages(messages);
+	const switches = held.data;
+	const set = readOnly ? undefined : held.can.edit?.set;
+	return (
+		<Stack gap="xxSmall">
+			<RowNote data={{ "data-agents-files-note": "" }}>{t("agentsFilesNote")}</RowNote>
+			<SourceRows
+				names={FILE_SWITCHES}
+				prefix="agents-files"
+				label={(name) => t(name)}
+				values={switches}
+				kind="saved"
+				held={held}
+				save={set === undefined ? undefined : (name, on, ctx) => set({ [name]: on }, ctx)}
+			/>
+			<PlaceList
+				kind={AgentsFilesKind}
+				Line={Line}
+				list={(at) => <Files {...at} switches={switches} />}
+				thing={thing}
+				workspace={workspace}
+			/>
 		</Stack>
 	);
 }
 
-/** The switches, in the order the agent reads their files. */
-const SWITCHES = ["serverGlobal", "machineGlobal", "workingFolder"] as const;
-
-/** The three switches showing `values`; without `onTurn` they can't be turned. */
-function Switches({
-	values,
-	onTurn,
-	disabled = false,
-}: {
-	readonly values: AgentsFilesSwitches;
-	readonly onTurn: ((name: keyof AgentsFilesSwitches, on: boolean) => void) | undefined;
-	readonly disabled?: boolean;
-}) {
+/**
+ * The files the server finds at the location, kept by the switches shown. Memoized: the Settings part's own changes (a
+ * call pending, its refusal) don't draw it again.
+ */
+const Files = memo(function Files({
+	workspace,
+	machine,
+	folder,
+	switches,
+	heading,
+}: ListAt & { readonly switches: AgentsFilesSwitches }) {
 	const { t } = useMessages(messages);
-	return SWITCHES.map((name) => (
-		<SelectionControlAndLabel
-			control={
-				<Switch.Root
-					checked={values[name]}
-					data-agents-files-switch={name}
-					disabled={onTurn === undefined || disabled}
-					onCheckedChange={(on) => onTurn?.(name, on)}
-				>
-					<Switch.Thumb />
-				</Switch.Root>
-			}
-			key={name}
-		>
-			{t(name)}
-		</SelectionControlAndLabel>
-	));
+	const hold = useHeld(AgentsFilesList, { workspace, machine, folder }, FILES);
+	if (hold.kind === "unavailable") return <Line line="denied" />;
+	if (hold.kind === "failed") return <Line line="failed" />;
+	if (hold.kind === "loading") return <Line line="reading" />;
+	const { status, files } = hold.held.data;
+	if (status === "reading") return <Line line="reading" />;
+	if (status === "failed") return <Line line="failed" />;
+	const paths = applied(files.rows, switches);
+	if (paths.length === 0) return <Line line="none" />;
+	return (
+		<>
+			<RowHeading>
+				<span data-agents-files-heading="">{t(HEADINGS[heading])}</span>
+			</RowHeading>
+			<RowList>
+				<TextRow data={{ "data-agents-files-files": "" }} empty="" text={paths.join("\n")} whole />
+			</RowList>
+		</>
+	);
+});
+
+/** What `Files` reads of the list: how the look stands, and the files found. */
+const FILES = ["status", "files"] as const;
+
+/** Each heading's text. */
+const HEADINGS = { session: "agentsFilesSession", new: "agentsFilesNew" } as const;
+
+/** Each one-line state's text. */
+const LINES = {
+	reading: "agentsFilesReading",
+	failed: "agentsFilesFailed",
+	other: "agentsFilesOther",
+	none: "agentsFilesNone",
+	denied: "agentsFilesDenied",
+	nowhere: "agentsFilesNowhere",
+} as const;
+
+/** One line under the switches instead of the files. */
+function Line({ line }: { readonly line: PlaceLine }) {
+	const { t } = useMessages(messages);
+	return <RowNote data={{ "data-agents-files-state": line }}>{t(LINES[line])}</RowNote>;
 }
+
+/** The switches, in the order the agent reads their files: what the part's and the form's holds read. */
+export const FILE_SWITCHES = ["serverGlobal", "machineGlobal", "workingFolder"] as const;

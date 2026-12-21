@@ -1,4 +1,4 @@
-// The base's recovery of the route to session workers (`src/route-recovery.ts`, D196, D198, D219), on a real Chord
+// The base's recovery of the route to session workers (`src/route-recovery.ts`), on a real Chord
 // route: a restart (`recover`, `retry`) asked while the address's start is unsettled is held against it and runs once,
 // as a `recover`, after the route handled the start's failure (rejected, or its link closed, also right after a hello);
 // a live, open link drops it (nothing asked of the route); the start it launched is not charged with it; with no
@@ -23,9 +23,9 @@ import {
 	str,
 	until,
 } from "@earendil-works/p4/v1";
-import { ids } from "@earendil-works/p4/v1/testing";
+import { ids, within } from "@earendil-works/p4/v1/testing";
 import { RouteRecovery } from "../src/route-recovery.ts";
-import { collected, within } from "./until.ts";
+import { collected } from "./until.ts";
 
 const testNames = plugin("test");
 

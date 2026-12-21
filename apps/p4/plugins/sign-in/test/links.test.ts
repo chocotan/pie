@@ -1,13 +1,15 @@
 // A sign-in's links on p4's real server: a page links with its token as the second subprotocol and the server answers
-// the first (`p4`), never echoing the token; a link without a token is refused; a revoke closes the links of that
+// the first (`p4`), never echoing the token, and so `pi-roam` too, the page's from step 2 of the rename on; a link
+// without a token is refused; a revoke closes the links of that
 // sign-in and no other's, also of another device of the same person, and also after the sign-in plugin reloaded since
 // the link opened (the base keeps the link table); the page and its scripts load signed out, and a request carrying
 // only a cookie is anonymous (no sign-in rides in a cookie).
+// p4-test: heavy (launches a copy of p4 or applies with builds: a few at once, scripts/test-plan.ts)
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, createHost, type P4Principal, webSocketLink } from "@earendil-works/p4/v1";
 import { ids, person, testServer } from "@earendil-works/p4/v1/testing";
-import { kindE2E } from "../../things/test/kind-e2e.ts";
+import { kindE2E } from "../../../test/things/kind-e2e.ts";
 import { SignIns } from "../contract.server.ts";
 
 /**
@@ -46,8 +48,8 @@ describe("a sign-in's links", () => {
 			}, context);
 			const refused = await linkAt(server.port, ["p4"]);
 			assert.notEqual(refused.readyState, WebSocket.OPEN, "no token: refused");
-			const first = await linkAt(server.port, ["p4", `p4.token.${laptop.token}`]);
-			const second = await linkAt(server.port, ["p4", `p4.token.${phone.token}`]);
+			const first = await linkAt(server.port, ["p4", `pi.token.${laptop.token}`]);
+			const second = await linkAt(server.port, ["p4", `pi.token.${phone.token}`]);
 			assert.equal(first.readyState, WebSocket.OPEN);
 			assert.equal(first.protocol, "p4", "the token is never echoed");
 			await server.host.root(
@@ -61,11 +63,36 @@ describe("a sign-in's links", () => {
 			await server.close(context);
 		}
 	});
+	// Step 1 of the rename: the page offers `p4`, `pi-roam` from step 2 on; the server answers either.
+	it("open under either link subprotocol, `p4` or `pi-roam`, answered the one offered", async () => {
+		const server = await testServer({}, context);
+		try {
+			const ada = (await person(server, { name: "Ada" }, context)).person;
+			const { token } = await server.host.root(
+				async (ctx) =>
+					(await ctx.get(SignIns, {})).issue(
+						{ person: ada, name: "Ada", provider: "test", subject: ada, label: "laptop", kind: "browser" },
+						ctx,
+					),
+				context,
+			);
+			for (const offered of ["p4", "pi-roam"]) {
+				const link = await linkAt(server.port, [offered, `pi.token.${token}`]);
+				assert.equal(link.readyState, WebSocket.OPEN, offered);
+				assert.equal(link.protocol, offered);
+				link.close();
+				await closedOf(link);
+			}
+		} finally {
+			await server.close(context);
+		}
+	});
+
 	it(
 		"closes a sign-in's open link on its revoke also after the sign-in plugin reloaded since it opened",
 		BUILDS,
 		async () => {
-			const e = await kindE2E(context);
+			const e = await kindE2E(["sign-in"], context);
 			try {
 				const ada = await e.person("Ada");
 				const issued = await e.t.host.root(
@@ -83,7 +110,7 @@ describe("a sign-in's links", () => {
 						),
 					context,
 				);
-				const link = await linkAt(e.t.port, ["p4", `p4.token.${issued.token}`]);
+				const link = await linkAt(e.t.port, ["p4", `pi.token.${issued.token}`]);
 				assert.equal(link.readyState, WebSocket.OPEN);
 				// A client on the link answers the heartbeat, as a page's does: a silent link closes after 30 s, and the
 				// reload below takes longer than that on a loaded machine.
@@ -96,7 +123,7 @@ describe("a sign-in's links", () => {
 				assert.ok(
 					server?.kind === "reloaded" &&
 						server.report.objects.some(
-							({ object, kind }) => object === "p4.sign-in.sign-ins" && kind === "restarted",
+							({ object, kind }) => object === "pi.sign-in.sign-ins" && kind === "restarted",
 						),
 					JSON.stringify(server),
 				);
@@ -119,13 +146,13 @@ describe("a sign-in's links", () => {
 			const page = await fetch(`http://127.0.0.1:${server.port}/`);
 			assert.equal(page.status, 200);
 			assert.match(await page.text(), /<script/);
-			const cookieOnly = await fetch(`http://127.0.0.1:${server.port}/_p4/signed-in`, {
+			const cookieOnly = await fetch(`http://127.0.0.1:${server.port}/_pi-roam/signed-in`, {
 				headers: {
 					cookie: `p3.sign-in=${server.token({ kind: "person", person: ids.person("ada"), name: "Ada" })}`,
 				},
 			});
 			assert.equal(cookieOnly.status, 401);
-			const bearer = await fetch(`http://127.0.0.1:${server.port}/_p4/signed-in`, {
+			const bearer = await fetch(`http://127.0.0.1:${server.port}/_pi-roam/signed-in`, {
 				headers: {
 					authorization: `Bearer ${server.token({ kind: "person", person: ids.person("ada"), name: "Ada" })}`,
 				},

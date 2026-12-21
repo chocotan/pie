@@ -1,16 +1,17 @@
-// The team plugin's kinds: the workspace kind `acme.team.team` (a place for a group's notebooks: people
-// may make one anywhere but in a leaf; a new team gives everyone present Make for notebooks, Link, Hide and Rename, and
-// its agents Make for notebooks; a quiet team starts without the things from above), and the plugin's one message of
-// the day in Pi (`acme.team.motd`: everyone reads it, people with Edit change it), the app's root kind
-// `acme.team.hub`, and the Selection of a workspace's sessions.
-import { bool, editor, type IdOf, method, obj, opt, SessionWorkspace, str, viewer } from "@earendil-works/p4/v1";
+// The team plugin's kinds: the workspace kind `acme.team.team` (a place for a group's documents: people
+// may make one anywhere but in a leaf; a new team gives everyone present Make for documents, Link, Hide and Rename, and
+// its agents Make for documents; a quiet team starts without the things from above), and the plugin's one message of
+// the day in Pi (`acme.team.motd`: everyone reads it, people with Edit change it), the hub
+// `acme.team.hub` (it opens with the hub app), and the Selection of a workspace's sessions.
+import { bool, editor, type IdOf, method, obj, opt, str, viewer } from "@earendil-works/p4/v1";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import { messages } from "./messages.ts";
 import { teamPlugin } from "./plugin.ts";
 
 /** A team's board (`acme.team.board`), the team kind's own view. */
 export const BoardView = teamPlugin.view("board");
 
-/** The hub app (`acme.team.hub`), anchored to a hub. */
+/** The hub app (`acme.team.hub`), which a hub opens with. */
 export const HubApp = teamPlugin.app("hub");
 
 /** A person's badge (`acme.team.badge`), a view of persons. */
@@ -19,7 +20,7 @@ export const BadgeView = teamPlugin.view("badge");
 /** The overview (`acme.team.overview`), a view of every workspace. */
 export const OverviewView = teamPlugin.view("overview");
 
-/** The sessions view (`acme.team.sessions`), on plain workspaces. */
+/** The sessions view (`acme.team.sessions`), on Pi, the root (another plugin's workspace kind). */
 export const SessionsView = teamPlugin.view("sessions");
 
 /** The teams' home (`acme.team.home`), a global app. */
@@ -31,7 +32,6 @@ export const Team = teamPlugin.workspace("team", {
 	make: { atLeast: editor, for: "people" },
 	input: obj({ quiet: opt(bool()) }),
 	showsThings: true,
-	views: [BoardView],
 });
 
 /** The message of the day: one in Pi, seeded when the kind registers, fixed there. */
@@ -50,7 +50,7 @@ export const MotdKind = teamPlugin.thing("motd", {
 export type MotdId = IdOf<typeof MotdKind>;
 export const MotdId = str<MotdId>();
 
-/** The hub: the team app's root kind. Its teams below draw in the team app. */
+/** The hub: it opens with the hub app (`server.ts`), so it and its teams below draw in it. */
 export const Hub = teamPlugin.workspace("hub", {
 	leaf: false,
 	make: { atLeast: editor, for: "people" },

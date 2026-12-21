@@ -1,6 +1,6 @@
 # Things, workspaces and access: decisions
 
-The decisions behind the target API ([`target-api.md`](target-api.md)), items 1 to 230, newest last, with who decided
+The decisions behind the target API ([`target-api.md`](target-api.md)), items 1 to 247, newest last, with who decided
 and why. Later items win over earlier ones; `target-api.md` states the result and wins where an old item differs. Items
 marked RECOMMENDED or "main session, reversible" were decided without Mario and stand unless he overturns them. Items
 228 and 229 (roles, making) list the items they supersede in their own text; of those, only the newest two (225, 227)
@@ -61,10 +61,12 @@ not yet agreed; OPEN = undecided. Supersedes the overnight story ((scratch notes
 14. DECIDED: most per-session features are **things from above** the session can hide or replace (AGENTS.md from the
     location, instructions, MCP servers, the coding tools, voice, session defaults); what the session makes lives in
     its leaf; the conversation, branches, model choice, drafts are the session's own.
-15. DECIDED: **agent to agent across sessions** is a **conversations node**, a thing: every session that sees it gets a
-    `conversations` tool (list, send, read another session's latest answer; flags per row). Reach is where the node is
-    linked; seeing the same node is the consent; hiding it cuts a session off both ways. OPEN: `create` (needs a
-    configured target workspace) and stop/archive (left out). Inside a session: subagents, untouched.
+15. SUPERSEDED by the agent to agent brief as built ([ERNDL-726
+    Agent-to-agent](https://linear.app/earendil/issue/ERNDL-726): the `pi.agent-to-agent` plugin, target-api §9 "Agent
+    to agent"). DECIDED: **agent to agent across sessions** is a **conversations node**, a thing: every session that
+    sees it gets a `conversations` tool (list, send, read another session's latest answer; flags per row). Reach is
+    where the node is linked; seeing the same node is the consent; hiding it cuts a session off both ways. OPEN:
+    `create` (needs a configured target workspace) and stop/archive (left out). Inside a session: subagents, untouched.
 16. DECIDED (as a worked example): **Discord** is a thing (`discord.bot`) linked into a plain workspace; its server code
     makes one session workspace per channel under it, sends messages in as the server with the Discord author as
     context, posts answers back; threads are subagents starting from the channel conversation. Who may wake it is a
@@ -101,7 +103,7 @@ not yet agreed; OPEN = undecided. Supersedes the overnight story ((scratch notes
 23. DECIDED: whoever brings a thing into a workspace accepts that everyone there may use it as its kind's first rows
     allow; only whoever has Set up edits ticks; "only for me" = link it into a workspace only you are in.
 24. DECIDED: Files and Terminals are their own things (one each in Pi); a machine keeps Work here (agents) and Manage.
-    Location is per conversation ({ machine, folder }), moved with `location_move` (checked: machine visible here,
+    Location is per conversation ({ machine, folder }), moved with the agents' `pi__sessions__session__configure` (its `location`; was `pi__sessions__agent__move`) (checked: machine visible here,
     Work here) or by a person with Manage. Panes open from a workspace action bar (a registry kinds contribute to) at
     the conversation's location. One terminal, many viewers, each with their own handle.
 25. PROPOSED: a stream (terminal bytes, a download) holds its own reference as the person and closes when it is denied
@@ -613,7 +615,7 @@ problem and recommendation.
      120 addendum: the coding tools keep Durable's tool names read, write, edit, bash (recorded exception); in a plugin
      with several kinds, tools are named after the kind's noun (`skills_read`), not the plugin's.
      120 addendum 2: a store's contract moves from store.ts to contract.server.ts as soon as another plugin or the API
-     (/v1/server re-exports) reads it (providers: LoginStore, SignIns, CatalogStore), to keep the base graph free of
+     (/v1/server re-exports; since 245, the plugin's own entry point `/v1/server/<plugin>`) reads it (providers: LoginStore, SignIns, CatalogStore), to keep the base graph free of
      the plugin's server implementation.
 121. DECIDED (main session, 2026-11-26 night, slice 3 push A round 1; reversible, for Mario to confirm): the picker
      offers parties by the caller's effective presence (inheritance and hides, the owner skipping presence); `Group`
@@ -689,7 +691,8 @@ problem and recommendation.
      a task, ConversationHandle submit/abort/waitForIdle, Submission.wait, api.agent().tools, api.models); the core's
      special cases become a generic `HarnessPlugins` registry (extension always installed, opened before resume, held
      on every HeldThings value unfolded with its published grant, givable). /v1/worker exports the things plugin's
-     worker contract (base file, so third-party plugins can give the agent tools). Stored names move to `subagents.*`
+     worker contract (base file, so third-party plugins can give the agent tools; since 247 the harness's own
+     contract, `/v1/worker/harness`). Stored names move to `subagents.*`
      with migrations (kind, doc, task names; decision 125; collapsed at release, ERNDL-1192), no harness.* deviation;
      if Durable cannot migrate a stored task's name cleanly, harness2 reports before keeping the old task names.
 136. DECIDED (main session, 2026-11-27 morning, amends 135's names; reversible): harness2's option (a). New names:
@@ -783,8 +786,8 @@ problem and recommendation.
      tool).
 159. Its approval gates are superseded by 199. DECIDED (Mario): requests go through the things plugin to the inbox
      (ERNDL-707), not the transcript; the tool answers at once, the result comes as a message (ReplyTo). Claims A/B for
-     Armin. Permissions park at beforeTool gates; code mode's idle gap is #12026 item 1 (#11981 closed by Mario, work
-     still open).
+     Armin. Permissions park at beforeTool gates; code mode's idle gap was #12026 item 1, closed since: a script waiting
+     only on parked calls parks too (target §6, "Code mode").
 160. Its approvals part is superseded by 199; its selected-vault part by 213. DECIDED (main session, 2026-11-28
      night; reversible, for Mario): for v3.2:
      the people tick on agent-only kinds is `see` (coding tools' agent flag `read` collides; supersedes the word in
@@ -862,7 +865,8 @@ problem and recommendation.
        workspace's id, so a card holds a live thing with `useThing(Kind, call.session, id)` without the tool repeating it
        in `details`; no conversation field (a card renders inside one conversation's transcript).
      - **`useThing` and `useWorkspace`** answer `{ kind: "loading" } | { kind: "denied" } | { kind: "ready", ref }`,
-       like the lists.
+       like the lists (since ERNDL-1789: `unavailable { why }` and `failed { error }` in place of `denied`, the lists
+       alike).
      - **Marking read from page code:** `useSessionRows`' ready answer carries `markRead(session, conversation,
        through, ctx)`, calling the held `SessionRows`' `markRead` with the rail's checks, so a third-party sidebar marks
        read as the coding rail does.
@@ -877,8 +881,8 @@ problem and recommendation.
      - **Request answer type:** `RequestOutcome` (`/v1`), `{ kind: "made"; request; thing } | { kind: "declined";
        request; why? }`.
      - **Conversation keys:** `ConversationKey` (main's `str({ max: 20, pattern: "^[1-9][0-9]*$" })`) is Durable's
-       `ConversationId` as decimal text; `conversationKey(id)` in `/v1` is the one helper; `MAIN_CONVERSATION` is
-       `conversationKey(ROOT_CONVERSATION_ID)`.
+       `ConversationId` as decimal text; `conversationKey(id)` in `/v1` is the one helper; the main conversation is
+       the agent thing's `main`, not a key (item 241).
      - **Target tables:** `things.things` gains `familyMember`, `version`, `config`; new `things.pending-makes`,
        `things.seeds`, `things.requests`, `things.approvals`, `things.secrets` (a vault reservation is a row with
        `reserved: true`), `things.preferences`; deletion keeps `things.pending` (since T1's polish a persisted job,
@@ -894,7 +898,7 @@ problem and recommendation.
        there is no `notHeld` answer.
      - **Agent author names:** `useNames().agent(session)` is the session's name for readers present in that session,
        else "an agent" (decision 96; was "an agent from another session"; `useAgentName(session)` since T1's polish,
-       item 178).
+       item 178; `useTargetNames` over the authors' sessions since ERNDL-1789).
      - **Reference items:** what no tutorial chapter teaches is marked *(reference)* in the doc's tables, nothing else
        changes.
      - **Still open, linked:** a remote machine's worker part ([ERNDL-731 pi-env and devices](https://linear.app/earendil/issue/ERNDL-731)),
@@ -977,7 +981,8 @@ problem and recommendation.
        nothing (D153 Q1). Chord's shared entries go ([ERNDL-1292 Chord: `<package>/kind` resolves to the loaded plugin
        across roots](https://linear.app/earendil/issue/ERNDL-1292) reversed in part by [ERNDL-1305 Chord: remove shared
        entries](https://linear.app/earendil/issue/ERNDL-1305)). Cost: a built-in kind re-exported by `/v1` is a base
-       input, so editing its `contract.ts` needs a restart.
+       input, so editing its `contract.ts` needs a restart. (Built-in kinds through `/v1` and this cost are superseded
+       by 245: a built-in's contract is its own entry point, bundled as a copy, and an edit of it is a reload.)
      - **Make naming:** `input` and `resolved` (was `create.input`, `create.resolved`), the hook `making` (was
        `created`), `makeThing` (was `createThing`), the page part `Make` with `MakeProps` and `FamilyMemberMake`,
        `Things.make`, the pending make's phase `making`; agent tools keep `<kind>_create` (149, model-facing English).
@@ -992,7 +997,8 @@ problem and recommendation.
      needed with the files](https://linear.app/earendil/issue/ERNDL-1294); reverses 139's rebuild, 139's imports through
      `/v1` stand): **a base change answers "restart needed"; nothing is rebuilt or restarted live.** Any change of what
      a base read (the page's, the terminal's, the session workers', the server's own: the API's modules with every
-     built-in kind's `contract.ts` they re-export, the base files, Chord) makes the apply answer "restart needed" with
+     built-in kind's `contract.ts` they re-export (since 245: the API's modules and the things layer, no plugin's
+     contract), the base files, Chord) makes the apply answer "restart needed" with
      the changed files (Chord's `Plugins.changedBase`; the kit's `restartNeeded`), every save completed before the apply
      counted; the server's restart applies it: workers resume through Durable, pages reload on the new base. Why
      (Mario): "if the server needs a restart in that case anyways, machinery to restart the pages and workers is kinda
@@ -1005,7 +1011,7 @@ problem and recommendation.
 
 175. Its family parts are superseded by 184 and 185, its one home view by 189, the lists' `archived` filter by 206 (the
      archived fold its own list, `useArchived`), "no launcher; Super Admin is home" by 217 (home is the home app's
-     launcher). DECIDED (Mario, 2026-11-29 and 30, his
+     launcher), and Super Admin itself by 232 (removed). DECIDED (Mario, 2026-11-29 and 30, his
      answers on the design; the designer's answers to the design's questions taken for him; the issues approved by three
      reviewers; the main session's on the archived lists):
      - **No launcher; Super Admin is home and Pi's view** (Mario: "don't think we need the launcher, just the super
@@ -1090,15 +1096,16 @@ problem and recommendation.
      request, in the transaction that writes what the check makes due (its last use at most once a minute, or its end:
      concurrent uses write once; first kept in memory by id: T1's polish dropped the mirror); the owner provider's route
      sits under `/_p4/sign-in/owner/`; an agent is named by `useAgentName(session)`, a plain hold of the session's
-     `Workspace` (first a page cache of holds behind `useNames().agent`); an admission builds its decision as it is,
+     `Workspace` (first a page cache of holds behind `useNames().agent`; since ERNDL-1789 by `useTargetNames` over the
+     authors' sessions, one hold for a view); an admission builds its decision as it is,
      with no cache per answer (Chord reads an equal decision as equal and rebuilds nothing; the cost, measured in
      performance.md, is a new decision per holder on a rare event such as a member's uninstall); main's list probes,
      `@open`, settings and `ticksVersion` are not carried; `Group.members` lists one row per source that put a person
      in; a group's presence is a view of the access index widened to `Group`'s whole admission (`GroupAccess`: change,
      see or nothing), which looks for the group's presence only where its lines and the caller's meet (the picker
      check's rule: keyed reads of the lines, never the caller's whole region); `Group.info` is the group's row as its
-     admission read it (a group's name and manager never change), so a group removed while held denies and fails
-     nothing; the sign-in plugin's link check judges a link by the token it carries (a token of its own shape whose
+     admission read it (a group's name and manager never change; amended by 260: the name changes, read live), so a
+     group removed while held denies and fails nothing; the sign-in plugin's link check judges a link by the token it carries (a token of its own shape whose
      sign-in is gone closes it; another authenticator's, a test server's, are left alone), so a reload between a link's
      authentication and its open changes nothing; `SignIns.urlToken({ signIn, path })` is asked by the server code
      serving the person, which names its caller's sign-in (`SignIns` is a local contract: a call to it has no signed-in
@@ -1228,7 +1235,7 @@ problem and recommendation.
      - **Images:** the worker has one image processor (`WorkerRuntime.images`), and the harness fits every tool
        result's image to the conversation model's limits before it is stored (Durable's `fit-images`, after the
        always-installed extensions).
-     - **Testing a part in the real harness:** `plugins/harness/test/world.ts` for the built-in plugins (stand-ins);
+     - **Testing a part in the real harness:** `test/harness-world.ts` for the built-in plugins (stand-ins);
        a plugin's part with an agent: `testHarness` in `/v1/testing`
        ([ERNDL-1331 p4: testHarness in /v1/testing for third-party plugins' harness parts](https://linear.app/earendil/issue/ERNDL-1331)).
 
@@ -1241,12 +1248,14 @@ problem and recommendation.
      commit that makes them due (`tx.start`; the first three keyed by the thing or the workspace, one run each; a
      sign-out unkeyed, one run per commit that removed persons), persisted with `resume: "rerun"` (the work is safe to
      repeat). A run waits for what it needs with `until` (a plugin serving the kind with a member that reads the thing's
-     declaration; the sign-in plugin's `SignOuts`), looks each hook up as it calls it (a plugin reloaded during the one
+     declaration; some plugin's step in `PersonsRemoved`), looks each hook up as it calls it (a plugin reloaded during the one
      before is called on its new code, one gone is skipped), retries what throws with backoff (1 s doubling to 60 s,
      without end, its attempts and last error in the run's state), and is never given up: Chord ends a run cut off by
      five crashes in a row (`restart_limit`, across process starts, since a crash kills the process), and its finish
      starts it again carrying the incarnation of the process the finish ran in; in that process the run waits for new
-     code (another registration of the kind's hooks or family member, of any hooks for a telling, another `SignOuts`;
+     code (another registration of the kind's hooks or family member, or of the cleanup of an owner holding a record of
+     the thing, for a retirement; of any hooks for a telling; another `PersonsRemoved` contributor or step; each
+     compared by value;
      the removal, the store's own code, for the next process), and a later process start retries it at once (possibly
      new code), so a hook still broken crashes at most five times per process start, each reported. A kind's
      registration is compared by its contribution's value: a registry composes new entries for every kind when one
@@ -1353,8 +1362,8 @@ problem and recommendation.
        interface's part. Everything else is an ordinary kind: its own store (its data, which its Settings view shows
        some or all of), views, part, Make and ticks. Rejected: a facade object over the kinds (a second admission and
        forwarding), and a strict split where kind ticks give only kind members (it forbade Edit including Use).
-     - **Holding through the interface** (`thingAs`; `useThingAs` on the page; the worker's holding) takes the kind
-       from an authority, selects the newest version the server binds that implements exactly the requested identity,
+     - **Holding through the interface** (`thingAs`; the worker's holding; the page's hook went with ERNDL-1789,
+       unused) takes the kind from an authority, selects the newest version the server binds that implements exactly the requested identity,
        and holds the real object at that version: no cast, no waiting on a mismatch, a `PluginError` naming the party
        to update (`not_on_this_host`, `uninstalled`, `interface_version`, `interface_mismatch`).
      - **Versioning is the kinds' own:** each interface step (`evolveInterface`) carries Chord `accepts` mappings for
@@ -1573,10 +1582,12 @@ builds it.
        its session frame, from the transcript's `onShown`, whichever transcript renders). Pins stay each app's own, now
        a mark of the app's plugin (`coding.pinned`), read by the app's own Selections, instead of a `pinned: string[]`
        preference read through `SessionRowsOf`.
-     - **One status rule for every sidebar:** `markOf(row)` (failed, then unread, then working, else idle) and
-       `<SessionMark row />`, page functions of the sessions plugin's web contract over any row's facts, summary and
-       marks (a Selection's row, or a level's child's presence); every row carries every mark its viewer has stored, so
-       drawing unread needs no filter. A session sets no "needs you" (no producer: approvals are a plugin's harness
+     - **One status rule for every sidebar:** `markOf(row)` (failed, then working, then unread, else idle; unread
+       came before working until 2026-12-09, when a session told to sleep showed unread mid-run: a run under way now
+       shows working, and the summary's `answeredAt` is the newest final answer, no step of a run) and
+       `reasonOf(row)` (a failed row's reason), page functions of the sessions plugin's web contract over any row's facts,
+       summary and marks (a Selection's row, or a level's child's presence), drawn by `<SessionMark status reason? />`;
+       every row carries every mark its viewer has stored, so drawing unread needs no filter. A session sets no "needs you" (no producer: approvals are a plugin's harness
        part).
 195. DECIDED (Mario, 2026-12-02: "drop seeds", then "drop" for what only seeds used; the main session for Coding's fixed
      coding tools and subagents and for leaving the first-login ask and a project's start folder open; built with
@@ -1624,10 +1635,13 @@ builds it.
        writing another plugin's kind's facts.
      - **Its own store:** the kind's tables, keyed by thing with the session as an indexed column, hold what people and
        agents chose (model, location, per-conversation settings), what the worker reported (run states, conversations,
-       newest message and answer, next wake), the report fence and the session's own folder; SQL only, nothing cached.
-       A's `making` writes its row and makes the folder; the session workspace kind writes nothing and has no
-       `deleted`. `SessionConfig` and the separate sessions store go. Rejected: a sessions store behind `SessionConfig`
-       read by the agent thing (two owners of one session's data, a contract only between them).
+       newest message and answer, next wake), the report fence and each person's recent folders per machine (the
+       folder picker's Recent, ERNDL-1598); SQL only, nothing cached. A's `making` writes its row (a folder of its own
+       per session, once made there, went with ERNDL-1598: a session starts in This device's home unless a folder is
+       asked or preset); the session workspace kind writes nothing of its own and has no `made` or `deleted` (A's
+       `made` records a person's make in their recent folders). `SessionConfig` and the separate sessions store go.
+       Rejected: a sessions store behind `SessionConfig` read by the agent thing (two owners of one session's data, a
+       contract only between them).
      - **Reports through `OwnAgent`** (the name `SessionFacts` goes: facts are the World's rows), fenced in the report's
        transaction: a stale incarnation is refused against the base's record of the session's current worker (Chord's
        incarnation is an identity and can't order two workers), a new one starts with a whole report, then changes in
@@ -1772,9 +1786,10 @@ builds it.
      destination replaces with another of its kind is not lost), who loses the workspace (named where the caller sees
      people), the group uses, and the stored choices naming a lost thing in its live sessions and the things linked
      there (a Defaults), counted by each plugin's own index (`ThingReferences`); archived sessions are left out of the
-     counts and the report says so. On the page, `MoveDialog`, one drop rule (`useMoveDrop`: a move that takes nothing
-     and no option is on for moves at once with an Undo), a drag helper (`useWorkspaceDrag`) and a kind's options
-     (`moveOption`, data with an `offer`, so the drop rule knows the default without rendering); a page that showed a
+     counts and the report says so. On the page, `MoveDialog` and a kind's options (`moveOption`, data with an
+     `offer`); the drop rule (`useMoveDrop`, a move at once with an Undo) and the drag helper (`useWorkspaceDrag`) it
+     added went with the page API's narrowing (ERNDL-1789: one recipe used them; a row's Move to opens the dialog); a
+     page that showed a
      target at a path follows its new path in place (`?app=` kept only while its root kind is on the new path or the app
      is global), Back too, for the document's life; cold links to an old path stay not available. The views a move
      reaches are only those at, above or below its old and new places, and a paged window it leaves with no row asks its
@@ -1824,7 +1839,8 @@ builds it.
        wait whose settings changed meanwhile, so a submit never runs on a model chosen before. Rejected: readiness
        taking the settings value (two waiters holding values read at different times re-asked each other endlessly).
      - **The `model` requirement** checked as the server just before a make's commit, not in it: the models a new
-       session's agents are offered come from the providers plugin's objects, which no commit reads.
+       session's agents are offered come from the providers plugin's objects, which no commit reads. (Since 250 a
+       generic `check` requirement the sessions plugin supplies; the timing stands.)
      - **A test kind for other plugins' tests** (`testModelProvider`, `/v1/testing`): its own store and its own
        `ModelDefinitions` and `ModelProviderCode` entries, shipped as source with the API so an installed release finds
        it.
@@ -1890,9 +1906,9 @@ builds it.
      - **A level is a hold:** `Workspace` gains `children` (the workspaces right below the caller is present in or on
        their way through, `ChildRow`s, whole and live, followed only while watched: watching it is expanding the node,
        and which nodes are open is page state), and `info` becomes tagged by `present`, a present one with its row's
-       facts. `useChildren`, `useRoots`, `ChildrenList` and `RootsList` go: the caller's topmost places are Pi's
-       children, `useWorkspace()` holding Pi (`""` on the wire, whatever Pi's id: Chord's params take no optional
-       field). Rejected: a tree object with a toggle, a per-node hook.
+       facts (amended by 269: the facts are `activity`, apart from `info`). `useChildren`, `useRoots`, `ChildrenList`
+       and `RootsList` go: the caller's topmost places are Pi's children, `useWorkspace()` holding Pi (`""` on the wire,
+       whatever Pi's id: Chord's params take no optional field). Rejected: a tree object with a toggle, a per-node hook.
      - **Small lists come whole:** a workspace's things, its management listing, its linkable things, its people, the
        people and groups picker and a level are each one Chord list read whole over the World's ordered source, one
        object per question and caller, no screen id, no window; the page sorts and filters them (`compareNames`,
@@ -1917,8 +1933,10 @@ builds it.
 
 ## Apps chosen by the address (ERNDL-1409, 2026-12-02)
 
-207. DECIDED (Mario, 2026-12-02, with api-guide's write-up; supersedes 175's and 189's home views, the inherited app of
-     175 and its App addresses; amends 96): **apps are chosen by the address, and each app owns its presentation.**
+207. DECIDED (Mario, 2026-12-02, with api-guide's write-up; anchoring an app to a workspace kind (`root`), the
+     switcher's reach of anchored roots and a move's root-kind rule superseded by 231; supersedes 175's and 189's home
+     views, the inherited app of 175 and its App addresses; amends 96): **apps are chosen by the address, and each app
+     owns its presentation.**
      - **Apps.** `appView(self, { app, title, Icon, View, root?, route? })` registers an app, a component drawing the
        whole main area for a path and a focus; `root: Coding` anchors it to a workspace kind, without it it is global
        (Super Admin). Which kind roots which app is the page's data: `app` leaves `defineWorkspace`, `info.app` goes,
@@ -1970,7 +1988,8 @@ builds it.
        behind the tick `rename`, the person themself's only). Owners see another person's owner flag and groups, not
        their sign-ins, and rename no one: that goes with removing a person ([ERNDL-706 Sign-in and
        identity](https://linear.app/earendil/issue/ERNDL-706)). Rejected: an owner-only sign-ins object and an owner
-       rename here (API the target didn't have). Groups have no rename (a group's name never changes, section 10).
+       rename here (API the target didn't have). Groups have no rename (a group's name never changes, section 10;
+       amended by 260: its manager renames it).
      - **A name decides nobody's access:** a persons change that keeps the owner flag is only the person's label, which
        the World patches by key in every list and `Locate` showing them; nothing is asked again. Rejected: asking the
        person's lists, every picker and every shown agent again for a name.
@@ -1983,7 +2002,7 @@ builds it.
        judgement decides who may see a group's members for `Group`'s admission and for this route, for every
        principal (`AccessRules.groupAccess`: the server and the manager change, a person present where they meet sees,
        an agent only where it manages). Rejected: members' names as plain text; a person tab not addressed through a
-       workspace.
+       workspace. (Amended by 261: a group with no people row is located at its home as itself.)
 
 ## The agent thing built (ERNDL-1250, 2026-12-03)
 
@@ -2128,9 +2147,9 @@ builds it.
        fixed file vault and its active file custodian directly. There is no backend registry, and another implementing kind is not
        eligible for writes.
      - The file vault keeps one immutable encryption key. Secrets owns vault identity, key fingerprints and
-       authenticated ciphertext in its private Chord store; Things owns only the ordinary Thing and token.
-     - `put` persists pending Things metadata, writes provisional ciphertext, then promotes the exact
-       reservation while its ordinary Thing remains eligible. Before going live, Secrets settles pending writes and
+       authenticated ciphertext in its private Chord store; Things owns the ordinary Thing, token and committed flag.
+     - `put` reserves an uncommitted Things row, writes provisional ciphertext, then commits that row while its
+       ordinary Thing remains eligible. Before going live, Secrets settles pending writes and
        removes encrypted rows with no committed Things record.
      - Future custody is a single active-vault migration problem, not workspace routing. Key transfer, re-encryption,
        recovery and retirement are deferred to [ERNDL-1521 Pluggable secret vaults: one active vault, key transfer and
@@ -2157,12 +2176,21 @@ builds it.
        run, each call's slot, queued inputs, a failure, compactions); a value marks only the slices whose object
        changed, and listeners hear once per animation frame. A token re-renders the streaming row alone.
      - **Markdown by block:** settled blocks are lexed once and drawn once (memoized by their source); only the open
-       last block is lexed again as text arrives.
-     - **Only rows near the viewport:** those within 1.5 viewports each way, between two spacers; heights measured by
-       one `ResizeObserver` per list (a row leaving the DOM unobserved; a hidden list observing nothing), kept per
+       blocks are lexed again as text arrives: the last, and the one before it while the last one's first line is
+       incomplete (`#` alone is a heading, `#12959` continues the paragraph above). A reference link whose definition
+       comes later resolves once the answer is committed.
+     - **Only rows near the viewport** (superseded 2026-12-20, Mario: a plain list, no estimates; `sessions.md`, "The
+       list"): those within 1.5 viewports each way, between two spacers; a row's height
+       measured in the commit that draws it, before the rows are placed again (a row far taller than its estimate
+       drawn above the viewport moves the scroll position by the difference, the browser's anchoring: placed against
+       the estimate, the range dropped the row and took it back within one commit until React gave up), its changes
+       by one `ResizeObserver` per list (a row leaving the DOM unobserved; a hidden list observing nothing), kept per
        conversation for the 8 shown last by the plugin's page facet (no module-level map), estimated per row kind
        before that. Following the end only until the reader's own input scrolls away (the browser's anchoring as rows
-       grow is not the reader's); the end holds its room while the agent writes; content above keeps the first
+       grow is not the reader's, and the list's own scroll ending, a pin's, doesn't end the reader's move: a wheel's
+       scroll may come after it); the end holds its room while the agent writes (what measured rows gave back, never
+       an estimate's change: the rows above, never drawn, are estimated anew as the estimator learns; its height
+       written outside React, by the commit and the observer alone); content above keeps the first
        visible row in place (`overflow-anchor`, or by hand where the browser lacks it); a range change back to the one
        before keeps the last (no oscillation at an edge); earlier pages load within 3 viewports of the loaded start,
        or while following with less than a viewport above.
@@ -2185,7 +2213,7 @@ builds it.
        in its folder); starter things people may remove (a project without its own defaults has no folder).
      - **The first-login ask is the page's:** where a session is about to be made (the app's start, a project's screen,
        the new-session sheet) and no model reaches a new session there, a notice with Sign in (the add dialog over
-       `ModelProviderV1`). Rejected: work after Coding's make (a request nobody asked for; a login needs a sign-in no
+       `ModelProviderV2`). Rejected: work after Coding's make (a request nobody asked for; a login needs a sign-in no
        commit can do).
      - **An app holds what its persistent chrome shows, at its root, for the app's whole life:** the coding app's frame
        holds the rail's levels, their expansion and its Selection (on the app's own screen); the rail, sidebar or phone
@@ -2343,7 +2371,7 @@ builds it.
      - **The trust boundary is the invite route:** the posted name must be a text, 1 to 200 characters once trimmed,
        else 400 and nothing written; the store's schema bounds it again.
      - **The link page stays plain HTML** (it runs before any sign-in, without the page's bundle; the CSP allows
-       stylesheets from the origin only): its name form links the page's own stylesheets (Inter, the brand's tokens)
+       stylesheets from the origin only): its name form links the page's own stylesheets (Niphra Sans, the brand's tokens)
        and a stylesheet the sign-in plugin serves beside each provider's page (`link.css`), setting it in Elanor's
        tokens as Elanor's Field, Input and primary Button do. Rejected: drawing the link page through the React page
        (a base change for one form).
@@ -2415,7 +2443,7 @@ builds it.
        `.remote`, `.registry`, `.table`, `.document`, `.job`, `.messages`, `.mark`, `.selection`, `.view`, `.app`,
        `.route`, `.entry`, `.kindName`, `.columns`, `.hostKind`, `.id`; `/v1/web`'s adds `.component`, a React component
        `/v1` can't hold; a preference is named by the item that builds preferences); `/v1` exports no raw definer. The
-       base keeps them for its own names, which start with `p4.`, reserved. `.messages(catalog)` names the plugin's
+       base keeps them for its own names, which start with `pi.`, reserved. `.messages(catalog)` names the plugin's
        catalog by the package; `.messages(catalog, short)` a second catalog of its own, `<package>.<short>`, for texts
        kept apart (the things layer's page components, live-applied, beside the texts its base files read; the main
        session, 2026-12-06).
@@ -2463,12 +2491,12 @@ builds it.
      amends 223): **a plugin's name is plain, declared by its one `plugin("<name>")` call.**
      - **Characters:** dot-separated kebab-case parts, `[a-z0-9]+(-[a-z0-9]+)*` each (`acme.polls`: dots namespace it,
        as a domain does), and short names made through `plugin()` kebab case too (Mario, 2026-12-06: agents see a kind's
-       name as a JavaScript identifier, `.` written `__` and `-` written `_` (`p4.environments.this-device` as
-       `p4__environments__this_device`), which converts back only when no name holds `_` or `--`; secrets' error ids
+       name as a JavaScript identifier, `.` written `__` and `-` written `_` (`pi.environments.this-device` as
+       `pi__environments__this_device`), which converts back only when no name holds `_` or `--`; secrets' error ids
        became `access-denied`, `item-missing`, `key-missing`, `vault-failed`); the author makes it unique. The npm
        `name` plays no role (a scoped `@acme/…` one included), and no `package.json` field names a plugin. The built-ins
-       are `plugin("p4.<plugin>")` (`p4.notes`, `p4.things`, `p4.sign-in`); the base keeps `p4.<short>`; no plugin is
-       named `p4`.
+       are `plugin("pi.<plugin>")` (`pi.notes`, `pi.things`, `pi.sign-in`); the base keeps `pi.<short>`; no plugin is
+       named `pi`.
      - **No registration check** (Mario: "entirely unnecessary"): 223's `foreignName` rule goes. Clashes surface where
        they do harm: Chord's "served twice" for a served name, a registry's duplicate report (the first by plugin
        wins) for an entry.
@@ -2476,12 +2504,13 @@ builds it.
        tick's and `one`'s sources) stores the declared plugin name, taken from the kind's name (`pluginOfName`:
        everything before its last dot), never Chord's name of the plugin. Two brands: `PluginName` (declared:
        `plugin().name`, `pluginOfName`; stored sources, kind views, plugin titles) and `PluginPath` (Chord's: its
-       folder's path in its root; the Plugins tab, marks, reports; never stored). `pluginTitle` takes the declared name.
-     - **Diagnostics name a plugin as it declares itself:** a binding refusal (`thingAs`, `useThingAs`) and an
-       interface load report say which plugin to update by its declared name (`pluginOfName` of the kind or interface,
-       server and page alike); Chord's name of the folder appears only where it locates one (a load report's
-       parenthesis, the Plugins tab). The things store's index reaches admissions as the one contribution to
-       `AccessHandles` (server code is trusted: no mark tells it apart).
+       folder's path in its root; the Plugins tab, marks, reports; never stored). A plugin's title is its manifest's,
+       read by its declared name (`PluginInfo`; `pluginTitle` is gone).
+     - **Diagnostics name a plugin as it declares itself:** a binding refusal (`thingAs`; `useThingAs` on the page,
+       which went with ERNDL-1789) and an interface load report say which plugin to update by its declared name
+       (`pluginOfName` of the kind or interface, server and page alike); Chord's name of the folder appears only where
+       it locates one (a load report's parenthesis, the Plugins tab). The things store's index reaches admissions as the
+       one contribution to `AccessHandles` (server code is trusted: no mark tells it apart).
      - **Plugin order is Chord's** (Mario, 2026-12-06, withdrawing a declared-name order: the built-ins keep their
        order, third parties sort alike under both names): orders and picks across plugins (a registry's first
        contribution winning, the View menu's views, apps and home's first global app, a coding session's parts, move
@@ -2498,13 +2527,13 @@ builds it.
 
 ## The prompt plugin's instructions built (ERNDL-1528, 2026-12-07)
 
-225. Its default ticks, makers and people-only Edit are superseded by 228. DECIDED (Mario and Armin for no `language`;
+225. Its default ticks, makers and people-only Edit are superseded by 228, its starter Project rules by 239. DECIDED (Mario and Armin for no `language`;
      David for the rest, Mario reviews it on main; built with [ERNDL-1528 Prompt:
      instructions](https://linear.app/earendil/issue/ERNDL-1528)): **instructions are one text that people and agents
      read through one tick.** Amends the note "The prompt's language" (under "Not yet written anywhere else") and 116,
      170's (b) for instructions (skills' ticks stay), and 195's "people make ... instructions ... (a project's ...
      Project rules too) in Settings".
-     - **The kind:** `p4.prompt.instructions` (`InstructionsKind`, ids `InstructionsId`), the prompt plugin's
+     - **The kind:** `pi.prompt.instructions` (`InstructionsKind`, ids `InstructionsId`), the prompt plugin's
        (`plugins/prompt`), made by people; state `{ text }` with no length limit (`str()`), the method `set({ text })`,
        input `{ text? }` (default `""`). No `language` field: the text goes to the agents as written.
      - **One Read tick for people and agents** (`for: "all"`, gives `text`); Edit is people's only and gives `read` and
@@ -2531,12 +2560,13 @@ builds it.
 
 ## The prompt plugin's AGENTS.md files built (ERNDL-1529, 2026-12-07)
 
-227. Its makers, `stacking`, `one`, default ticks and people-only Edit are superseded by 228. DECIDED (David,
-     2026-12-07; Mario's and Armin's input on Discord for the switches and the two global files; Mario reviews it on
-     main; built with [ERNDL-1529 Prompt: AGENTS.md](https://linear.app/earendil/issue/ERNDL-1529)): **the `AGENTS.md`
-     files at the session's location reach the agent's prompt through a thing from above with three switches.** Builds
-     14's "AGENTS.md from the location".
-     - **A thing, not always on (14):** `p4.prompt.agents-files` ("AGENTS.md files", `AgentsFilesKind`), the prompt
+227. Its makers, `stacking`, `one`, default ticks and people-only Edit are superseded by 228, its "no `CLAUDE.md`" by
+     238. DECIDED (David, 2026-12-07; Mario's and Armin's input on Discord for the switches and the two global files;
+     Mario reviews it on main; built with
+     [ERNDL-1529 Prompt: AGENTS.md](https://linear.app/earendil/issue/ERNDL-1529)): **the `AGENTS.md` files at the
+     session's location reach the agent's prompt through a thing from above with three switches.** Builds 14's
+     "AGENTS.md from the location".
+     - **A thing, not always on (14):** `pi.prompt.agents-files` ("AGENTS.md files", `AgentsFilesKind`), the prompt
        plugin's (`plugins/prompt`). The plugin's `one`, fixed in Pi (Mario: hidden or overridden in nested workspaces);
        not removable: off is a switch, or the agents' Read unticked, in Pi or below.
      - **Three switches, one thing** (Mario: "use global agents.md on the server machine, use global agents.md on
@@ -2590,13 +2620,15 @@ builds it.
      - **A thing from above** (Mario, 2026-12-06, rule (c) with Armin's companions): a thing living at L opened through
        X below L has `roleAt(X) = none ? none : max(min(roleAt(X), Participant), roleAt(L))`, a row on the thing itself
        counting on the L side, and a None the thing's own rows decide for the party taking them out from every side, an
-       Admin row from above still passing it (Mario, 2026-12-07); rows below a thing's place let a party use and
-       change it, never configure it, and without presence at X nothing comes through X. With it: one thing of an
-       `override` kind can't be hidden by itself ("different here" is Override here, a make), while a quiet place
-       hides it with everything from above and showing a chosen one brings it back, the nearest shown applying (Mario,
-       2026-12-06 late); instructions and skills add up (`override: false`), instructions at most one per place
-       (`onePerPlace`, item 229); an agent's lists mark which override applies (`inEffect`, `overrides`); an agent may
-       `request` at places above its session. One function of the things layer. "Fixed below" (a place fixing a thing for everything below it) is postponed.
+       Admin row from above still passing it (Mario, 2026-12-07); rows below a thing's place let a party use and change
+       it, never configure it, and without presence at X nothing comes through X. With it: one thing of an `override`
+       kind can't be hidden by itself ("different here" is Override here, a make; superseded by 235: hiding one hides
+       its kind from above there), while a quiet place hides it with everything from above and showing a chosen one
+       brings it back, the nearest shown applying (Mario, 2026-12-06 late); instructions and skills add up (`override:
+       false`), instructions at most one per place (`onePerPlace`, item 229; superseded by 268: any number per place);
+       an agent's lists mark which override applies (`inEffect`, `overrides`); an agent may `request` at places above
+       its session. One function of the things layer. "Fixed below" (a place fixing a thing for everything below it) is
+       postponed.
      - **Linking is dropped** (Mario, 2026-12-06): every thing lives in one place; it is here or from above, never both.
        Gone: link and unlink, `linkable`, the linkable list, per-link answers, presence through several links, "the last
        unlink deletes" (removing is deleting). Something for P1 and P2 but not P3 lives above them and is hidden in P3;
@@ -2620,7 +2652,9 @@ builds it.
        agent gets a named role above its session, which makes that session Private in the same commit. Agents holding
        Send and Stop on other sessions, and the submit and route rules that go with it: [ERNDL-726
        Agent-to-agent](https://linear.app/earendil/issue/ERNDL-726); in this build Send and Stop are people's ticks
-       (Participant). Talking without power is the conversations thing (item 15).
+       (Participant). Talking without power is the conversations thing (item 15). (Built as the agent to agent
+       plugin: Send and Stop stay people's ticks, the plugin's server code places the messages and Stops; target-api
+       §9.)
      - **Features are the thing's state, not ticks:** which coding tools are on is the coding tools thing's `disabled`
        (tool names), switched with Edit (people at Editor, agents at Admin); "different here" is Override here (make
        your own nearer one, which replaces the one from above whole). The harness follows the switch with the part's
@@ -2646,9 +2680,10 @@ builds it.
        with linking dropped, every item about linking a thing into several places (unlinking and its last link, 104;
        `linkThing`'s checks, 178; Link as a workspace tick, 148: now Move) and 18's export of a thing linked in several
        workspaces; 225's default ticks for instructions and its people-only Edit (instructions now: Read for all at
-       Viewer, Edit and make at `{ people: editor, agents: admin }`, one per place: `onePerPlace`, item 229); 227's
-       makers, default ticks and people-only Edit for AGENTS.md files (now: Read for all at Viewer, Edit and Override
-       here at `{ people: editor, agents: admin }`, the plugin's one seeded in Pi, `override`).
+       Viewer, Edit and make at `{ people: editor, agents: admin }`, one per place: `onePerPlace`, item 229; any number
+       per place since 268); 227's makers, default ticks and people-only Edit for AGENTS.md files (now: Read for all at
+       Viewer, Edit and Override here at `{ people: editor, agents: admin }`, the plugin's one seeded in Pi,
+       `override`).
      - **Left standing, read with roles:** 146's "a member no tick gives is there for everyone let in" (let in: a rung
        that gives at least one tick on the thing); 162's workspace-managed group usable only in its subtree, its
        members changed by Share holders of the managing workspace; 173's internal ticks; 182's sources; 186's and
@@ -2658,26 +2693,35 @@ builds it.
      - **No migrations** (Mario, 2026-12-06: "too big of a change"): the access tables change in place; the landing
        deploys with fresh data.
 
-229. DECIDED (Mario, 2026-12-05 to 07; ERNDL-1503; target §3, §8, §18, §19, §21): **making.**
+229. Its starter things on the make request are superseded by 240. DECIDED (Mario, 2026-12-05 to 07; ERNDL-1503;
+     target §3, §8, §18, §19, §21): **making.**
      - **Who may make:** `make: { atLeast, for? }` on the kind (people and agents with that rung at the place, or one
        rung each, `{ people, agents }`; `for: "people"`: a person signs in, an agent asks with
-       `p4__things__workspace__request`, planned with ERNDL-1280); no `make`: only its plugin makes it. Replaces Make
+       `pi__things__workspace__request`, planned with ERNDL-1280); no `make`: only its plugin makes it. Replaces Make
        ticks (`@make:*`, 114), the Make column and `makers` (10). An agent still makes only kinds that give agents a
        tick (168, standing); and 170 (a) still holds: the maker is Admin of what it made, so an agent holds what it made
        wherever the kind gives agents a tick.
      - **What may exist where** (Mario's names): `seed: { name, input }` (was `one`), `override: boolean` (was
-       `stacking: "nearest"`, 75; one of it can't be hidden by itself, a quiet place hides it with the rest);
-       `onePerPlace: boolean` (Mario, 2026-12-07: a place holds at most one, every one on the path applying, Pi's first
-       and the nearest last, hideable and hidden by a quiet place as any additive kind; `override` implies it; a second
-       make or a move into a place with one is refused, "This place already has one: edit it"); `linkable` (was
-       `workspaces`) went with linking (Mario, 2026-12-06); `fixed` and `leaf` stay; `madeIn` goes (a kind
-       can't know every place it fits); no `needs` (a kind looks for what it needs and fails gracefully without it).
+       `stacking: "nearest"`, 75; one of it can't be hidden by itself (superseded by 235), a quiet place hides it with
+       the rest); `onePerPlace: boolean` (Mario, 2026-12-07: a place holds at most one, every one on the path applying,
+       Pi's first and the nearest last, hideable and hidden by a quiet place as any additive kind; `override` implies
+       it; a second make or a move into a place with one is refused, "This place already has one: edit it"; superseded
+       by 268: dropped, instructions any number per place); `linkable` (was `workspaces`) went with linking (Mario,
+       2026-12-06); `fixed` and `leaf` stay; `madeIn` goes (a kind can't know every place it fits); no `needs` (a kind
+       looks for what it needs and fails gracefully without it).
      - **Recipes stay:** an app's workspace kind is a make form in the app's terms plus `making`. No Coding workspace
-       kind (Mario, 2026-12-07, replacing "Coding stays"; ERNDL-1503 step 4b, planned: until it lands Coding stays the
-       coding app's root kind): coding tools are seeded in Pi (`seed`, `override`), so bash is opt-out by place (a quiet
-       place, or Override here with bash off); the coding app is a global app and Pi opens with it (its starter
-       pass). A kind owns its view (the project
-       screen is the project kind's view, `ProjectView`); apps read things, not kinds.
+       kind (Mario, 2026-12-07, replacing "Coding stays" and the Coding of 195, 211 and 216): coding tools are seeded in
+       Pi (`seed`, `override`), so bash is opt-out by place (a quiet place, or Override here with bash off); the coding
+       app is a global app and Pi opens with it: the coding plugin's starter pass sets Pi's Opens with once, while it
+       is `null`, and records it, so an owner's later choice is kept. A place opening with another app leaves the
+       coding app from its rail; one opening with a view is drawn by that view in the app's main area. A kind owns
+       its view (the project screen is the project kind's view, `ProjectView`); apps read things, not kinds.
+     - **The coding app's rail and settings** (Mario, 2026-12-07): its own registries (`CodingRailSections` with a
+       frame-rendered `Hold`, `CodingRailRows`, `CodingRailActions`, `CodingSettings`), a things view in the rail and a
+       hideable tree (per person on this device until preferences exist), one settings sheet per level (the registry's
+       standard and custom sections, Other things here, From above, People, You) as a piece of the app's address, every
+       rule in a headless model with replaceable views, so the look can change without touching the rules (target
+       §20).
      - **`makes` is names only:** the server's list of the kinds the caller may make here; Override here's prefill is
        the kind's make form's (`MakeProps.overrides`: the one in effect from above; a quiet place's Make one here starts
        from the kind's defaults, never from a hidden one), never a field of `makes`.
@@ -2711,7 +2755,7 @@ builds it.
        with a letter so two forms never meet in one identifier), the namespace the agent form with the declaration's
        description; the harness checks every name and the first extension with a tool name keeps it; other
        always-installed tools are `<noun>__<verb>`.
-     - **Looking around:** `p4__things__workspace__things` (a place's things with `may` from the rows' `ticks`, `home`,
+     - **Looking around:** `pi__things__workspace__things` (a place's things with `may` from the rows' `ticks`, `home`,
        the override marks) and `__workspaces` (`RolePlaces`: where the agents have a role, with that role and the
        path); no list tool per kind; ids come from these or a make's answer, and each description names its ids'
        sources.
@@ -2729,3 +2773,913 @@ builds it.
        mention reads exactly what a tool could; nothing is held for a mentionable kind (no `holdKind`); a kind's own
        expansion gets the call's reference. The composer asks only about the mentions in its draft it has no answer for
        yet (an answer goes with its mention's leaving the draft, a sent draft's too), and about every one again on focus.
+
+## Every app global (ERNDL-1550, 2026-12-08)
+
+231. DECIDED (Mario, 2026-12-07; [ERNDL-1550 Anchored apps go: every app is global, Opens with picks a place's app, an
+     app that can't show a place says so](https://linear.app/earendil/issue/ERNDL-1550); supersedes 207's anchoring,
+     the switcher's reach and its move rule): **every app is global; Opens with picks a place's app; an app you pick
+     stays, an app a place opens with hands over; an app that can't show a place says so.**
+     - **No anchoring** (Mario: "anchored apps probably need to go. if an app is used for a place it can't handle, it
+       needs to just tell that to the user, i think."): `appView` takes no `root`; a place picks its app with Opens with
+       (holding below), and a workspace kind that wants its workspaces in an app answers `opensWith` from its `making`.
+       Rejected: `root` beside Opens with (two ways to say one thing, and the switcher's reach walking the reader's
+       places, a request wave on every reload).
+     - **Which app draws:** `?view=` (none), `?app=` or `?pick=`, else the deepest path row whose Opens with names a
+       registered app; an app's root is the top of the run naming it that reaches the target (a view or an
+       unregistered app passes, another registered app ends it), the same for `?app=` or `?pick=` where the path picks
+       that app, else none.
+     - **Where a move inside an app goes** (superseded by 262: one rule for moves and links) (Mario, 2026-12-08: "r1
+       for anchored apps ... let's just build it like that"; then "yeah fix 1550": the pick lives in the address): an app you pick from the switcher stays until you
+       pick another; an app a place opens with hands over to the app the target's path picks through Opens with, else
+       stays (`appOfMove`, built on the pick, so an unregistered app passes alike everywhere). The switcher and the
+       tiles name a pick with `?pick=<app>`, and every move keeps it; any other app is named by `?app=`. Your pick is
+       in the address, so Back, reload and a copied link keep it. Home ends it, and so does picking the app the place
+       itself opens with (its entry names `?app=`); a crumb never does. A move is a crumb, `openTarget` or an app's own
+       links (`AppProps.choice` tells the app how the address names it); it names its app, one push, every href its
+       real destination. A target the page shows that moves keeps its `?app=` or `?pick=`. Rejected: every app keeping
+       itself on every move (from Board at a board place, the crumb to Pi would show "Board can't show Pi"); every app
+       following Opens with on every move (a picked Super Admin left for the coding app at every crumb on a default
+       Pi); counting only the rows below the app's root (a picked app's answer depended on where it was picked);
+       telling a pick by the app's root alone (no root: picked), the build's first take: a move to a place opening
+       with the picked app gave it a root, and the next move handed it over though nobody picked another; dropping
+       `?app=` for the page to write the pick back (a push and a replace, hrefs not the destination).
+     - **The switcher:** Home, then every listed app in plugin order, named by its title (at home, not home's own); the
+       trigger names the drawing app by its title. It reads page-wide holds only. `DescendantsList` and its World view
+       go with the reach (no unused public API kept).
+     - **Super Admin is no app anyone picks** (superseded by 232: Super Admin removed; `listed: false` stays) (Mario,
+       2026-12-08: "removing super admin app registration? includes the tile on the home screen"): `appView`'s `listed: false` leaves an app out of the switcher, the app tiles and
+       Opens with (and home's first app), its addresses working as before; the owner reaches Super Admin from the
+       account menu's Admin and the Plugins chip (`/?app=pi.admin.app`), a non-owner never sees it. Rejected: a second
+       kind of registration for apps reached otherwise (two registries the page host reads alike).
+     - **An app that can't show a place says so** in its own `View` with the base's `AppCannotShow`: "<App> can't
+       show <place>.", Open with its default (the target's own view, a replace: without `?app=` the path's Opens with
+       may name the same app again, a loop) and the other apps as tiles. Rejected: a `handles` predicate on `appView`
+       the page host checks (the app knows best: it has its props and may hold data).
+
+## Super Admin removed (2026-12-08)
+
+232. DECIDED (Mario, 2026-12-08: first "super admin is in my avatar page ... get rid of it", then on removing the plugin
+     itself "yes, kill"; supersedes 175's Super Admin, its Plugins node and tab, and 231's way in to Super Admin):
+     **the Super Admin plugin is removed.** `plugins/admin`, its app token `AdminApp` (`/v1`), its tests and bench, and
+     the page helpers only it used (`AccountTreeIcon`, `useLongPress`, `/v1/web`) go. Nothing in the UI led to it any
+     more (no switcher entry, tile, Opens with or account menu item). The owner's Plugins page is the chrome's
+     `PluginsPage`, which the coding app hosts (`~plugins`) and the Plugins chip and Pi's Settings open (since the
+     chrome's own unlisted Plugins app, `pi.chrome.plugins`, ERNDL-1838). Kept as
+     extension points for other apps: the layout plugin's pane grid (`PaneLayout`, `useStoredGrid`, the tree helpers,
+     `startPaneDrag`), `HostedView` and `ViewHostProvider`, `useWorkspaceDrag` and `useMoveDrop` (since gone, ERNDL-1789), `appView`'s
+     `listed: false`, and the owner flag on Pi's owner row (the control plugin's admission). Stored data: none on the
+     server (the plugin had no server facet or table); its grids in the browser (`useStoredGrid` records under its
+     name) stay, evicted least recently used first when storage runs short; an install default naming its app is passed over (home draws
+     the first listed app).
+     Note (ERNDL-1792): `useStoredGrid` is gone since; a host keeps its grids in a stored page slot of its own (page.md,
+     "State that outlives a component: page slots"), and the old `pi.layout.grids` records are ignored, lost once.
+
+## Owners see and remove every person (ERNDL-1607, 2026-12-08)
+
+233. DECIDED (Mario, 2026-12-08: "when i revoke an invite in the pi settings the users aren't offered to be removed";
+     "i also don't see all users in the pi settings?"; the revoke rule "3 decided"): **the owners' All people, and
+     their acts on a person, are `AllPeople`'s** (target §10). `AllPeople {}` lists every person with their roles by
+     live place and their groups (owners only, one of the World's Pi-wide lists); the sign-in plugin's
+     `PeopleSignIns {}` counts each person's sign-ins, joined on the page. `removePerson({ person })` removes them in one
+     commit (row, role rows, memberships, marks, the links they made), and the plugins' steps for removed persons end
+     their sign-ins after it (`PersonsRemoved`); the sign-in plugin's `PeopleSignIns.endSignIns({ person })` ends them
+     only; both refuse an owner as the person, the caller included (one's own sign-ins end on `/me`). Removal is not
+     `Person`'s: removing a person ends every hold of them, so a call over one
+     could not answer. **A newcomer's person is made by the link** (`madeBy` the link's source): a revoke with
+     `removePeople` retires the link for the write's cleanup, which removes the persons it made of whom nothing else is
+     left (the automated sources' rule), their sign-ins ended; a link's people (`LinkRow.people`) list those it made too,
+     each saying whether such a revoke removes them (`goes`). Rejected: "the link's people made by its maker" (removes
+     someone who existed before); a new stored column (a version bump for the same result). Persons made before keep
+     their maker as `madeBy`: All people removes them. **Only a live place keeps a person** (Mario, 2026-12-09, after a
+     review found the preview and the removal disagreeing): the cleanup counts a role only at a live place, as the
+     links' `goes` reads the World's live rows; a role at an archived place goes with the person, and restoring the place
+     brings it back without them. Rejected: the preview reading archived roles from the store (a second, asynchronous
+     read of what the World doesn't keep), and caching the roles table twice (Chord allows one cache per table).
+
+## What the agents see where they are (ERNDL-1596, 2026-12-08)
+
+234. DECIDED (main session, 2026-12-08, with Mario's "need to ensure the model knows exactly what is going on";
+     [ERNDL-1596 Agents see where they are: their path, one kind name everywhere, which things have tools](https://linear.app/earendil/issue/ERNDL-1596),
+     from a real agent's report; target §6). Adds to 230's "Looking around":
+     - **The path:** `__workspaces` without `kind` also answers every ancestor of its rows' places (at or below
+       `under`) where the agents have no rung, as `{ workspace, name, inert: true, path }`: no kind, no role, no
+       children or siblings, as people see inert names on their own path. `RolePlaces` is unchanged (its rows' paths
+       carry them); each path is walked up from the row's parent to the first step listed already. Rejected: a kind on
+       inert rows (a `RolePlaces` contract change, or a `Locate` per row, for nothing an agent can use there).
+     - **`toolsIn`:** each `__things` row names the code-mode namespace of the tools the calling conversation's scripts
+       can call for its kind, else for its interface (every model provider shares one); absent when there is none. A
+       namespace, not a promise that a tool takes the row's id (a selection may leave only `make`). Read from the agent
+       the call's task phase resolved: what `api()` shows for that same agent (a selection changed while a script runs
+       can reach the nested call before the script's lookups; no synchronization). Named for what it is, a namespace
+       to call (Mario), not `tools`. Rejected: from the registries (they can't tell whether a part gives a namespace).
+     - **What the descriptions claim:** `may` is the ticks as seen from the queried place (a tool checks again when it
+       opens the thing, through the session or where it lives); `role` the effective role at that workspace; `home` a
+       place on the queried place's path; an inert row an ancestor of a listed workspace. A generic thing mention gives
+       the kind and id only, no claim that a tool takes it.
+     - **Every field described where the model reads it:** both tools' parameters and rows carry a description per
+       field (`described(schema, text)`, `/v1`: Chord's builders take no annotations; [ERNDL-1597 Chord: schema helpers
+       take field descriptions, so tools explain their fields to the model](https://linear.app/earendil/issue/ERNDL-1597)
+       moves them there and describes the other built-in tools), which `api()` shows beside each field's type.
+     - **The `where` section names the make tools the model may use there:** `You may make things here with
+       pi__notes__notes__make.`: the session's `makes` whose make tool the model is offered directly, or its scripts
+       can call while it is offered code mode; read from the open harness's objects (no hold of its own). It now also
+       changes with a role there, a plugin installed or removed, a one-per-place thing made there, a make tool offered
+       or withdrawn (rare: the prompt cache once each; a notebook made changes nothing). Things in reach stay out of
+       the prompt (a make would change it every time); `toolsIn` answers for them.
+     - **One kind name:** every listing the agents read writes names in agent form; the mention block's `type`, a
+       thing mention's `kind` and its text were the declared names and are now agent forms. The report of
+       `sessions__agent` came from the agent's own script stripping `pi__` in one of its two branches, not from p4.
+
+## Hiding an override thing hides its kind from above (2026-12-08)
+
+235. DECIDED (Mario, 2026-12-08: "no, i should be able to hide it. no fallback to the one above, no? dunno"; target §3,
+     §6, §8, §11, §14, §18, §20; supersedes 228's and 229's "one of an `override` kind can't be hidden by itself" and the
+     `overrideNotHidden` refusal): **hiding a thing of an `override` kind from above at a place hides every one of its
+     kind from above there and below.**
+     - **Problem:** a place's row sheet offered Hide here on Pi's AGENTS.md files and the server refused ("This can't
+       be hidden: make your own here instead"), because hiding the nearest would have brought back one further up: with
+       a project's and Pi's, hiding the project's made Pi's apply.
+     - **Options:** (a) no Hide here on an override kind (Open and Override here only); (b) Hide here allowed, meaning
+       none of the kind from above applies there and below: the place is quiet for that kind, as a quiet place is for
+       everything; (c) fall back to the next one above (Mario: no).
+     - **Taken (b).** `accessHere`: a hidden switch at a place naming a thing of an `override` kind that comes down to
+       it quiets the kind there: every thing of the kind from above is hidden there, but one shown there by its own
+       switch (`shown: true`), so Show on one hidden with its kind brings that one back alone, and Show on the one
+       hidden brings the kind back as before. One living at the place still applies; places below inherit it (their
+       access builds from this one's). What applies with none: the kind's own nothing (coding tools: no tools; AGENTS.md
+       files: none read, the section saying no file applies; session defaults: the first defaults: no model, the home
+       folder, shared).
+     - **Lists:** the rows of the kind from above read `hidden` for a Hide holder (they aren't available there), so the
+       one in effect, the last row not hidden, is the one here or none: the agents' `inEffect`, `overrideStateOf`,
+       `useNearestDefaults` and the server's `nearestDefaults` need no change. A Hide holder's bare row offers Hide on a
+       shown override thing too; the row sheet, the thing's Settings face and the coding rail's menu offer Hide on every
+       thing from above. The sheet's note says what hiding means in the kind's words (`thingPage`'s `hiddenLine`; the
+       things layer's "Hidden here: none of these apply here and below." for a kind giving none).
+     - **Data:** nothing new stored; a switch row keeps its shape, only what a hidden one of an `override` kind means
+       changed, computed when the store opens (no such row could be written before: the refusal held for every
+       caller), so no version bump.
+
+## The agents apply and restart (2026-12-09)
+
+236. DECIDED (Mario, 2026-12-09: "we need an agent tool to apply changes/restart server, no? so I can have a session
+     in p4, tell the agent to change shit, and apply it when done"; target §6, "The control plugin's tools"; §21):
+     **a session's agents apply plugin edits and restart the server through tools.**
+     - **The tools:** `pi__control__plugins__apply({})` (the base's one apply path, as `p4 apply`: the plugins it
+       changed and the apply's record) and `pi__control__plugins__restart({})` (supervised servers only), behind code
+       mode, always installed.
+     - **Who may:** the session's agents while they hold Work on This device, the server's machine, asked at each
+       call: the power of a shell there, where `p4 apply` and `p4 restart` run. No person's approval per call (an
+       owner's turn was p3's rule): an agent with Work on that machine has a shell there already. Rejected: admitting
+       the session's worker on the owner's `pi.control.plugins` (it streams the whole plugin view, admitted per
+       principal, not per call); a separate object, `pi.control.agent-plugins { session }`, plugin-internal, answers
+       the tools.
+     - **The restart's run goes on after it:** the restart's call answers only after the restart. It waits for its
+       worker's end (the server's close stops it) and, replay safe, runs again on the next worker, where a server
+       started later than the one it memoized before asking means the restart happened: it answers without asking
+       again. Rejected: answering at once (the run went on into the closing server: its next model request failed on
+       the closed link, the run ended there).
+     - **Known limit, the owner's too:** an apply that reloads the control plugin's own server code replaces the object
+       the call waits on; past the old object's drain the answer is lost. A rollout that already started goes on, an
+       apply still queued behind it is cancelled, and the call can't tell which was its own: the tool says only that,
+       as no failure (`{ kind: "replaced" }`: check the Plugins page for the latest record and pending changes).
+       Rejected: retrying the apply, or taking the last record as this call's (another apply's may be it).
+
+## A hung base recording holds no apply (ERNDL-1668, 2026-12-09)
+
+237. DECIDED (main session, reversible; Mario: "fix 1668"; target §2): **each base's recording has a deadline of 3
+     minutes; past it the base is not compared and the apply rolls out.**
+     - **Problem:** before its rollout an apply waits for the bases' comparison: the page's base build, then each Node
+       base's scan in Chord's base child. Neither had a deadline of its own, so one hung scan or build held every later
+       apply in "comparing the bases" until a restart.
+     - **Options:** (a) a deadline on each scan and on the page's build, a late one not compared with why and tried
+       again at the next apply; (b) the apply goes on without the comparison after a bound, saying the bases weren't
+       compared. (b) keeps a hung child alive and loses what (a) keeps: the bases that did record are still compared.
+     - **Taken (a).** A scan's deadline ends its context: Chord kills the base child, the base is kept failed ("the
+       scan took longer than 180 s", told only by the deadline's own rejection: a recording that failed after its scan
+       answered keeps its error) and scanned again at the next apply. The page's build is the web surface's one build,
+       which p4 does not end (no Chord change): past its deadline, counted once, every apply stops waiting for it,
+       answers it not compared (reported once) and the scans start; the apply's page step fails its host without
+       waiting for that build (Chord's step would wait for it, holding every apply queued behind), so its plugins stay
+       dirty and an apply after the build publishes them; the build's record is added when it ends, and the next apply
+       compares it.
+     - **From the recording's start:** the page's deadline counts from when the recording starts (the first apply, or
+       the owner holding the plugins view), not from the build's start: a page request may begin the build earlier
+       inside Chord's web surface, which tells no one when. Knowing it would take a Chord change; the cost is that the
+       first apply after such a request waits a full deadline, though the build began earlier.
+     - **The number:** measured on an idle machine about 0.4 s for the page's build and each scan; under the gates'
+       load the worst seen was 50 s. Three minutes is well above that; a hang holds an apply at most two deadlines
+       (the page's, then the scans behind it).
+
+## CLAUDE.md where no AGENTS.md is (ERNDL-1629, 2026-12-09)
+
+238. DECIDED (David, ERNDL-1629; amends 227's names): **a folder's file is the first of pi's five names;
+     `CLAUDE.md` where no `AGENTS.md` is.** In the global folder and in every folder of the walk alike, the first that
+     reads of `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`, as pi's
+     `loadContextFileFromDir` takes them. Why: a project with only a `CLAUDE.md` gets its instructions in p4 as in pi.
+     The loads watch every one of the names, so a `CLAUDE.md` created or edited reaches the next request.
+
+## A project makes only its Session defaults (2026-12-09)
+
+239. DECIDED (Mario, 2026-12-09: "project workspaces should not create an instruction thing by default, just session
+     defaults"; supersedes 225's "Starter things"): **a new project comes with its Session defaults alone**, fixed, made
+     in its own make commit; no empty "Project rules". Instructions at a project are made by people in its Settings
+     (+ New here) like anywhere else. Why: an empty instructions thing in every project is clutter nobody asked for.
+     A workspace kind's `making` still names starter things (`fixed: false`) where a kind wants them (205).
+
+## No plain workspace kind (2026-12-09)
+
+240. DECIDED (Mario, 2026-12-09: "we should remove the plain workspace"; supersedes 229's starter things on the make
+     request): **the things layer declares no workspace kind but Pi.** `pi.things.plain` goes with its make form, its
+     agents' make tool and its recommendations; `/v1` no longer exports `Plain`. Pi, projects and sessions are the
+     built-in workspace kinds; a plugin that wants a place to hold things declares its own workspace kind (target §8).
+     - **No starter things on a make request:** `makeWorkspace` takes no `things` and `StarterThing` goes (its one user
+       was the plain workspace's "Start with"); what a workspace starts with is its kind's `making`'s (195, 205). The
+       `Workspace` contract and the store's object move to their next versions.
+     - **Workspaces of a removed kind stay:** no migration; they are answered as a workspace kind no plugin registers
+       (readable with everything in them, no new workspaces below, not moved; target §8), as an uninstalled thing
+       kind's things are (184).
+     - **The backup's "new Pi"** is one with no session anywhere: a workspace of another kind leaves it new.
+     - **Tests** use the test kinds instead: tests on an in-process host the area (`test.area`,
+       `test/things/kinds.ts`), tests on a real server the places test plugin (`/v1/testing`'s `Place`, its
+       plugin `TEST_PLACES`, with a make form and a make tool).
+
+## Subagents (ERNDL-1631, 2026-12-09)
+
+241. DECIDED (Mario, ERNDL-1631): **the main conversation is a choice on the agent thing: A's `main`.** Stored on A's
+     row (the server the one writer, Durable's root at the make and for sessions stored before), changed with `setMain`,
+     followed by the worker in `SessionSettings` like a conversation's model and location; no Durable document of its
+     own. Pages read it from A and draw nothing of another conversation until A answers. "Main only" is a
+     conversation's record (`owner` unset), never its id. Why: a fork of main gets a new id; every place that assumed
+     main = 1 would act on the wrong conversation, and the server already holds the session's choices.
+242. DECIDED (Mario, ERNDL-1631): **the subagents' registry is A's per-conversation rows**, with no Durable document of
+     our own for what the server holds. On his behalf (the main session, ERNDL-1631): a subagent's row of choices
+     carries its name, unique in the session (index `by_name`), the entry a fork read up to (`forkedAt`) and a one-shot's
+     reply schema, beside its model, location and tools allowlist; `addAgent` registers it with those first choices in
+     one write, for the session's agents only; whether it is archived is its conversations row's (`archived`, the one
+     place: A's two lists split by it and the worker follows it). The spawn's order: the Durable conversation (idle,
+     nothing submitted) and its anchor, then A's row, then the task. A spawn cut off before A's row leaves an idle
+     conversation and its anchor that no row names; the worker ends such anchors when the harness opens.
+243. DECIDED (Mario, ERNDL-1631, from ERNDL-726: "single shot codemode agent() should get a tool to return its
+     structured response that automatically terminates the run"): **a one-shot subagent with a schema answers through
+     `reply`**, a direct tool of its conversation alone whose parameters are the schema: Durable checks the arguments as
+     for every tool, a valid call ends the run, and `answer` gives the value as `result`. A run that ends without it is
+     asked once more ("Call the reply tool with your result; your answer must be its arguments."); a second run
+     without it answers its last text and no result.
+
+## The AGENTS.md files a session reads, shown in its Settings (ERNDL-1629)
+
+244. SUPERSEDED by 247. DECIDED (David, ERNDL-1629): **seen from a session, the AGENTS.md files' Settings part shows the files the
+     session's main conversation's agent gets now in one row under the switches, read only, from a worker object.**
+     One `TextRow` (`whole`) lists them, one path a line, in prompt order, each path whole and wrapped, the home of the
+     machine it was read on shown as `~`. One line under the switches instead for "Reading…", a failed read, "No
+     AGENTS.md files apply here." when none is held or none is found; Not available when the object can't be held. At
+     Global or a project the part shows only the note and the switches. Why one row: the paths say where each file
+     comes from, so a list per switch added rows without telling more.
+     - **Only under the thing in effect:** the read names the AGENTS.md files thing it comes from (the agents' nearest
+       held one); seen under another (a nearer one overrides it), the part says in one line that a nearer setting
+       applies instead of showing files that are not this thing's.
+     - **Where it comes from:** `PromptContext` (`pi.prompt.context`, plugin-internal), served on the session's worker
+       and admitted with `admitBySessionAccess` (anyone who may read the session). Its `agentsFiles` are what the
+       worker's loads read for the conversation's location, by the switches of the nearest AGENTS.md files thing the
+       agents hold: the same read a request takes. It reads again on every watcher report, a switch turned, a change
+       of what the agents hold or of where the conversation works: no timers. One local object per conversation
+       follows them, however many people hold the context.
+     - **Why a worker object, not a report to the server:** nothing is stored, and a holder always sees the worker's
+       current read, which is what the agent gets; a report would be a copy that goes stale and needs a table.
+     - **The cost:** holding it wakes the session's worker, as the transcript does. Subagents' files later.
+
+245. DECIDED (David, ERNDL-1629), pending Mario's yes for the Durable part: **an AGENTS.md file's prompt section is
+     keyed by the file's full path, prefixed with its machine's name on another machine than the server's.** The part
+     gives a heading section (`project_context`, "Project-specific instructions and guidelines:", or the one line "No
+     AGENTS.md files apply here.") and one untagged section per file the worker's loads know at any place. A file read
+     on This device (the server's machine) is keyed by its plain path; one read on another machine by `<machine
+     name>:<path>` (`gpu:/Users/david/.pi/p4/AGENTS.md`), the name people gave the machine, as the agents hold it (a
+     rename changes the keys: accepted). A request renders the sections of its conversation's files and leaves the
+     others out. Why path keys: with numbered keys a file inserted in a middle folder shifted every later file into
+     another section, re-sending them all; keyed by path, an edit or a new file sends only that file's section, and
+     the model's update line names the file. Why the machine: two machines may have a file at one path (the same home
+     path on both), which then needs two sections. What replaced the count: the loads keep the set of keys
+     (`AgentsLoads.keys`, merged in prompt order) and tell its changes (`onKeys`), so the part is given again with a
+     section more or less; a file gone from every place drops its section. Durable takes any non-empty key for an
+     untagged section (the tag-name pattern only for tagged ones), which is the part needing Mario's yes.
+
+246. DECIDED (David, ERNDL-1629): **no "none" lines in the prompt; a load reads again as soon as a watcher reports.**
+     With no AGENTS.md file for a conversation the heading section `project_context` is left out, and with no
+     instructions text left `workspace_instructions` is too: nothing is sent, as pi does. The one-line "none" texts
+     kept those sections present because a section that came back out of order made Durable re-send the whole prompt;
+     since Durable appends a section that comes back, that reason is gone. The page keeps its own line ("No AGENTS.md
+     files apply here." in the Settings list). A load reads again in the background at each watcher report (every
+     switch on, one read at a time, one more when a report came during it), not at the next request: a request's
+     sections are fixed before they render, so a file created between two requests found only at the second's render
+     reached the model a request late.
+
+247. DECIDED (David, ERNDL-1629; supersedes 244): **the AGENTS.md files' Settings list comes from the server, at every
+     place.** The list under the switches shows the files an agent there gets: in a session its main conversation's,
+     at a project or Global a new session's, where its Session defaults start it (else This device's home).
+     - **From the server, never the worker** (Mario, Armin and David, 2026-12-10: completion and UI data never rely on a
+       session's worker, so they work before a session exists, as the skills in a first message will). The page holds
+       `AgentsFilesList { workspace, machine, folder }`, admitted by the machine rule; one server-local
+       `AgentsFilesAt` per location reaches the machine through the keeper, watches the candidates and looks again at
+       each report, for every holder. `PromptContext` on the worker goes, and Settings no longer wake a worker.
+     - **The switches applied on the page**, from the thing in effect at the place as the reader sees it. The agents'
+       nearest held thing differs only where roles differ (a None row on a nearer thing for the agents): accepted, as
+       the line then names the wrong thing in a rare case, against asking the server what a session's agents hold.
+     - **Checked, never read:** a file's size, through a link, says whether it counts; no file's text passes through
+       the server. Only an absence means no file; a machine that fails a check otherwise fails the look, so a lost
+       connection never shows as fewer files. The prompt still reads its own files on the worker (`loads.ts`,
+       unchanged).
+     - **Full paths:** the list shows each file's path as the prompt names it, no `~` for a home: one value, nothing
+       to resolve per machine.
+     - **Simple over rare cases:** a list that failed (a machine down at the first look) looks again only at the
+       keeper's next change or a later holder after the linger, with no retry timer; a stalled remote may hold up a
+       reload until its connection is declared lost.
+
+## The plugin API: contracts as entry points, the things layer in the base (ERNDL-1704, 2026-12-10)
+
+248. DECIDED (Mario, ERNDL-1704): **a plugin's public API is its contract files; built-ins and third-party plugins use
+     the same API, with no internal tier.** `@earendil-works/p4/v1`, `/v1/server`, `/v1/worker`, `/v1/web` and
+     `/v1/testing` export the base's own names and the package roots p4 pins (Chord's root less its raw definers,
+     Durable's, pi-ai's and pi-schema's whole), one instance per process. A built-in plugin's `contract.ts` and
+     `contract.<facet>.ts` are `@earendil-works/p4/v1/<plugin>` and `/v1/<facet>/<plugin>`, through four `exports`
+     patterns in `apps/p4/package.json`; nothing is generated. A plugin importing another's contract gets it bundled as
+     a tracked copy (Chord's build resolves an API subpath that is no host package through the patterns), so an edit of
+     a built-in's contract is a reload of its importers, never a restart. What must be one object across copies is
+     named: a registry by Chord, a React context by `namedContext(name, fallback)` (`/v1/web`). `test/api-surface.test.ts`
+     holds the boundaries (the entry points reach only `src/`, the base imports no plugin but in `/v1/testing`'s helpers,
+     no plugin's production code imports by path outside its folder); a plugin's test imports its own files, `/v1*`
+     (`/v1/testing` among them) and the shared helpers under `test/`, which import no plugin's file. Why (Mario):
+     reloads stay leak-free with no module maps to keep by hand, and what we ship in `/v1*` is what we support.
+     Supersedes 172's built-in kinds through `/v1` and its cost, 174's base input of the built-in kinds' contracts, 120
+     addendum 2's `/v1/server` re-exports and 135's `/v1/worker` export of the things plugin's worker contract.
+249. DECIDED (Mario, ERNDL-1704): **the things layer is the base's** (`apps/p4/src/things`, served by the core facets
+     `pi.things` on the server and the page): the definitions behind `plugin()` (kinds, interfaces, workspaces, roles
+     and ticks, marks, selections), the runtime plugins call (`thingServer`, `thingPage`, hooks, lists) and its server
+     side (the store, tables, caches, access rules, server objects), exported from the base's entry points; the store
+     (`ThingsStore`) is internal to the base. The things plugin keeps its pages and components (Settings, Share, the
+     dialogs, the person and group pages) and its catalog (`/v1/things`). Why: as a plugin bundled into every importer,
+     its contexts and module state would be one per copy. Its names stay `pi.things.*`.
+250. DECIDED (the main session on Mario's behalf, ERNDL-1704): **the harness owns what a kind gives the agent:**
+     `thingHarness`, `thingTools`, `workspaceTools`, `SessionObjects`, `defineTool`, `getThing`, `makeAsAgents` and
+     their registries (`pi.harness.parts`, `pi.harness.interface-parts`, `pi.harness.kind-tools`) are the harness
+     plugin's worker contract (`/v1/worker/harness`), and the agents' things tools are its extension
+     `pi.harness.things` (namespace `pi__things__workspace`, the `Workspace` contract's agent form, unchanged), their
+     cards its web facet's. Registries live in memory: nothing stored changes.
+251. DECIDED (Mario: a generic record; its shape on his behalf, ERNDL-1704): **records any plugin binds to a thing,
+     with owners.** `ThingRecords` (`/v1/server`) reserves and commits a row (`owner`, `token`, `thing`) on the things
+     store's transaction line, atomic with the thing's make; the table keeps its stored name `pi.things.secrets` at
+     version 3 (an `owner` column, every older row the secrets plugin's; migrated, old stores tested). When the thing
+     is retired, `pi.things.retire` runs after the kind's `deleted` each record owner's `ThingCleanups` step, waiting
+     for an owner's step until its plugin contributes it. The things layer knows nothing of what a record holds; the
+     secrets plugin is its first owner (target §15). Replaces the things store's secret records.
+252. DECIDED (the main session on Mario's behalf, ERNDL-1704): **`PersonsRemoved`**: every plugin's step for persons
+     removed from the Pi, run by the things store's job after the commit that removed them (stored name
+     `pi.things.sign-out` kept), the job waiting until some plugin contributed one. Kept apart from `ThingCleanups`: no
+     stored row names whose step a removed person needs, and it runs after the commit, not inside a thing's
+     retirement. End sign-ins is the sign-in plugin's act: `PeopleSignIns.endSignIns({ person })` (owners only,
+     refusing an owner's sign-ins), no longer the things store's. Replaces the sign-in plugin's sign-out hook.
+253. DECIDED (Mario, ERNDL-1704: "why is anything model related in things?"): **a make's requirements are generic:**
+     `answer` (checked in the commit) and `check` (the workspace kind's own question, run as the server just before
+     the commit). The sessions plugin supplies its model check (`modelOfferedCheck`, `/v1/server/sessions`) and its
+     refusal `modelNotOfferedHere`; model choices, thinking levels and provider ids stay the harness's and the
+     providers'. Replaces 203's `model` requirement.
+254. DECIDED (the main session on Mario's behalf, ERNDL-1704): **`appView`'s `frame?: "own" | "app"`** replaces an
+     app's three chrome flags: `"own"` the app draws the page's top bar and the account; `"app"` the app says whether
+     the chrome shows, with `useChrome(visible)`. An own bar without the own account (only test apps used it) is gone.
+     `useChrome` is the chrome's (`/v1/web/chrome`); the context it reaches the frame through, `ChromeChoice`, the
+     chrome plugin's own (a named context, not exported; ERNDL-1789).
+255. DECIDED (the main session on Mario's behalf, ERNDL-1704): **the invite address is the base's:** `INVITE_PATH`,
+     `/_p4/invite/` in `/v1` (beside `SIGN_OUT_PATH`), the page behind it served by the sign-in plugin, whose `invite`
+     provider keeps only its title. Links made under the old address stop working (no redirect: links expire, and
+     the test instance's data may be reset).
+256. DECIDED (Mario, ERNDL-1704): **host packages:** `react-dom/client` is one; any other path of a host package
+     (`@base-ui/react/menu`) is refused by Chord's build instead of bundled as a second copy, and offered on request (a
+     base change).
+
+## Skills (ERNDL-1702)
+
+257. DECIDED (David, ERNDL-1702, from Mario 2026-12-07 and the call with Mario and Armin 2026-12-10): **skills work as
+     the AGENTS.md files do: a kind with switches, found on the session's machine by the server, listed in the prompt,
+     read with `read`, named with `@`.**
+     - **The kind:** `pi.prompt.skills` (`SkillsKind`, in the prompt plugin's contract, `/v1/prompt`, beside
+       `AgentsFilesKind`), an `override` kind seeded in Pi, as AGENTS.md files: two switches, user skills and project
+       skills, each on by default. It replaces the planned kind with one `folder` per thing.
+     - **From the session's machine only** (Mario, 2026-12-07: skills come from the env): `~/.pi/p4/skills` and
+       `~/.agents/skills` there; the working folder's `.pi/skills` and `.agents/skills` from it up to the git root. pi's
+       own `~/.pi/agent/skills`, other agents' folders, settings' paths and packages are not read, and no trust is
+       asked. pi's discovery and frontmatter rules; project skills win a name, as in pi, but only among those the
+       switches turn on: the server lists every skill either switch could give, several of one name too, and whoever
+       holds the list (the page's `@` and Settings, the worker's section and mention) applies the switches first, then
+       keeps the first of each name (`offered.ts`). Picked on the server before the switches, a project skill switched
+       off would still hide the user's of its name, and nothing of that name would be offered.
+     - **From the server, never the worker** (the call, 2026-12-10: completion and UI data come from the server, so they
+       work before a session exists): `SkillsList { workspace, machine, folder }`, admitted by the machine rule for people
+       (Use) and a session's agents (Work), over one `SkillsAt` per location that follows it as `AgentsFilesAt` does
+       (`location-lists.ts`, shared). The worker holds the list for each place its conversations work at and renders
+       the section from it; the composer's `@` holds it at the place it starts at, the start screen's too; Settings
+       lists it at every place. The server reads each `SKILL.md`'s frontmatter (name and description need it); the
+       plugins have no YAML library, so `skill-file.ts` reads the part of YAML skill files use.
+     - **The read tool for now:** the section is pi's own text with the read tool, the agent reading a skill's file
+       itself; no tool of its own (Mario may ask for one later). A skill mention (`pi.prompt.skill`, subject `{ name }`)
+       expands on the worker to pi's skill block, read through the conversation's tools' environment: the skill of
+       its name the skills thing the agents hold offers, so a mention names the file `@` offered; a skill kept from
+       the model's list (`disable-model-invocation`) is offered by `@` too.
+     - **Simple over rare cases:** ignore files are not read, and a skill reached twice through a link counts twice (the
+       second as a name taken); a `.git` made above the working folder later moves the walk's end only at the next
+       look a watcher's report or the keeper starts.
+
+## Prompt templates (ERNDL-1717)
+
+258. DECIDED (David, ERNDL-1717): **prompt templates are found as skills are, but only a person uses them: a kind with
+     switches, found on the session's machine by the server, picked with `/` at a message's start, filled in at the
+     send; never in the agents' prompt.**
+     - **The kind:** `pi.prompt.templates` (`TemplatesKind`, `/v1/prompt`), an `override` kind seeded in Pi ("Prompt
+       templates"), two switches (user, project), each on by default; its store and server are the skills' own code
+       (`switches-store.ts`: one store per kind, both kinds served by the same function).
+     - **From the session's machine only:** `~/.pi/p4/prompts` and the working folder's `.pi/prompts`; pi's rules
+       (direct `.md` children, the file's name, `description` else the first line, `argument-hint`); project templates
+       win a name among those the switches turn on, settled by the holder after the switches, as for skills (257).
+       Other agents' command folders are not read.
+     - **From the server:** `TemplatesList` over `TemplatesAt`, as skills (`location-lists.ts`); the list carries no
+       template text: the worker reads the file when it fills a template in, so a list frame never carries bodies.
+     - **At the send (option 1):** a text starting with `/` at its first character goes through the mentions plugin's
+       slash rewrite (`SlashRewrites`), given by the prompt plugin: the templates thing in effect and its switches
+       decide, the location's `TemplatesList` is held for that send only (no list is held while no template is sent),
+       the file read through the conversation's environment and filled in with pi's argument rules, replacing the
+       whole text. The rewrite lives with the mentions because it moves them: a chip in the arguments lands where its
+       argument first lands, or in the line of unused arguments after the text (kept, where pi drops them), so it is
+       stored once and expanded as usual. Not found, no machine, no Work or an unreadable file: sent as typed, as pi;
+       a refusal would only repeat what the menu showed.
+     - **No chip on the page** (decided with the UI team, 2026-12-11): a plain-text completion of the composer's parts at
+       `/` with `position: "start"` (`template-completion.tsx`), so a `/` inside a sentence is never a template; a pick
+       inserts `/name ` and the arguments are plain words after it. The menu shows the argument hint; skills stay chips
+       at `@`. A text completion is given the composer's own place (`TextSourceProps.scope`) so the start screen lists
+       the templates of where the new session will work.
+
+## What a Settings face shows by kind and by app (ERNDL-1699, 2026-12-11)
+
+259. DECIDED (Armin, ERNDL-1699, from Mario's inventory of every kind's Settings): **a kind says what its Settings face
+     shows around its parts, an app what it still wants of Manage; the face shows the intersection with the ticks.**
+     - **The kind's `face`** (page-side, no data change): `thingPage(..., { face: { share?, manage? } })`,
+       `interfaceHeading(..., { face })` as the default of every kind implementing the interface (a kind's own wins,
+       part by part), `workspacePage(..., { face })`. Derived when left out, so no built-in needs one: **Share where
+       the kind has a view of its own** (content: Notes, a guestbook, a future canvas; every kind without a view is
+       configuration, shared through its place), **Manage Delete alone for an `override` kind** (one is made where it
+       applies; moving it makes no sense), Move and Delete for any other; a workspace kind Share and every row. Model
+       providers and machines say `share: false` on their interface's heading all the same.
+     - **The app's `manage`** on `Settings`: the coding app passes `["opensWith", "inheritThings"]`, since its rail's ⋯
+       and the Here sheets carry Move, Archive and Delete; the game lab, the session view and pages with no app pass
+       nothing and keep every row.
+     - **Rules with no declaration:** Opens with on a thing only with two views or more; a fixed thing's 🔒 line right
+       under its head, never a Manage heading over it (nor over nothing at all); Inherit things moved out of Manage to
+       between Here and the From groups it turns off; the invite sheet offers no thing whose kind's face shows no Share.
+     - **Accepted for now (Mario's open question 1):** with Share gone from a login or a machine, a None row on it ("keep
+       one person or one session's agents off it") has no UI there. If it is needed, a small "Keep someone off" row for
+       Admins, not the whole Share section. Backup is handed on through Admin at Pi (question 3).
+     - **With it:** a Settings face has one way up ("‹ <place> Settings": a thing's to the place it is seen from, a
+       place's to its parent, none at Pi; one step, not the removed breadcrumb, ERNDL-1592); a model mention's chip
+       opens its provider's Settings face at the composer's place; the coding rail groups a level's things as a place's
+       Settings face does (`groupRows`, one pure rule in `/v1/web`), a group of several a line like a place's with its
+       fold.
+
+## Groups renamed, removed and invited into from their page (ERNDL-1664, 2026-12-11)
+
+260. DECIDED (Mario's issue, [ERNDL-1664 Groups: rename, delete and invite from the group's
+     page](https://linear.app/earendil/issue/ERNDL-1664); the main session on the plan): **a group's manager renames
+     and removes it, and invites into it from its page.** Amends 178 and 208 (a group's name never changes; no group
+     removal).
+     - **Who:** whoever passes the manager check (`AccessRules.manages`): Share at a workspace-managed group's
+       workspace, an owner for one the people manage, nobody here for a provider's or a plugin's. The same check as its
+       members' changes; checked again at the write's turn.
+     - **Rename on `Group`** (`renameGroup({ name })`, given by the one tick `change`, now labelled "Manage the group").
+       `Group.info` is the group's row read live, starting from the row the first admission read and keeping the last
+       row read until a removal's denial lands (never an invented name or manager); the admission's decisions are made
+       at its first allow and kept, so a rename admits nobody again. A rename is a label, as a person's: the World
+       patches keyed lists and Locate; open invite-link and Pi-wide lists are recomputed as on other label changes; no
+       group view is asked (only a group made or gone changes presence). Rejected: a second tick for rename and removal
+       (always granted with `change`).
+     - **Removal on `Workspace`** (`removeGroup({ group })`, Share, beside `makeGroup`): Share there (any workspace
+       where the caller has Share) and the manager check. A removal ends every hold of the group, the caller's too, so a
+       call over `Group` would be rejected in flight though it committed (the reason `removePerson` is `AllPeople`'s).
+       It takes the memberships, every role row naming the group and the invite links joining it (the cleanup's
+       `removeGroup`); its members stay persons. Rejected: `Group.removeGroup` with the page reading `revoked` as
+       success.
+     - **Invite from the page:** the group page's Invite link opens Share's invite sheet at the place that invites into
+       the group (the managing workspace; for a people-managed group the place the page is seen from), with the group
+       and its role there chosen to begin with (Participant without one), and lists that place's open links joining the
+       group, each with Revoke. A link made at a place below that joins the group shows in that place's Share and the
+       owners' All invite links, not on the group page (no list of a group's links across places). Delete sits under
+       Manage and asks once the members are known; after it the page opens the Settings of the place it was seen from.
+       The Invite link row waits, disabled, until the group's role at that place is known.
+     - **Nothing stored changes:** the rename writes the groups table's `name`; the contracts move (`Group` 4,
+       `Workspace` 3, the things store's 10).
+     - **A thing's name too** (ERNDL-1744): a thing's name is read live as a group's, never admitted
+       (`ThingAdmission` is `{ caller }`; the object's `name` derives from what its admission reads already: the
+       caller's answer in `Gives`, which a rename patches, and the server's thing row). With the name in the admitted
+       value a rename changed every holder's admission, so Chord rebuilt the object: its factory ran again, its calls
+       not committed were refused `unavailable`, and its holders were re-bound, every row of their lists a new object.
+       A rename now re-admits nobody.
+
+## Every group has a home (ERNDL-1723, 2026-12-11)
+
+261. DECIDED (Mario, "locate, i suppose", on [ERNDL-1723 A workspace-managed group with no role row shows "Not
+     available" to its own Admin](https://linear.app/earendil/issue/ERNDL-1723); the main session on the plan):
+     **a group's page opens at its home for its manager, its members and the owners, with a role anywhere or not.**
+     Amends 208 (a group is located by its row on the path).
+     - **The problem:** `Locate` placed a group only by a role row of its own on the path, so a group with none (made
+       without one, its last role taken away, the place it had it in deleted) was "Not available" to everyone, its
+       manager included, for every kind of manager.
+     - **The home:** a workspace-managed group's managing workspace; Pi for one the people, a sign-in provider or a
+       plugin manage. There, with no people row for the caller (none of its own on the path, a None row, or the caller
+       not present), `Locate` answers `placement: "group"` with the group's info (`{ group, name, managedBy }`, as
+       `Group` has it), the path's rows inert where the caller isn't present. Anywhere else, and with a people row, the
+       answers stay as they were.
+     - **Who:** `Group`'s admission without its meeting route (`groupAccess` with no meeting): the server, its manager,
+       its members, the owners. One who sees it only by being present where it is present reaches it from that place's
+       people list; keeping that route live at the home would need the World to file the home's answer under every
+       place the group has a row (a role row asks only the lists at and below its place). Rejected: a role row given to
+       every group at its making (a removed role, a deleted place still leave it without one; and a role it was never
+       meant to have).
+     - **The page:** the same group page; Used in is the role at the place it is seen from, "No role" at its home a
+       normal state; left out for a reader not present there. A member's Open their page shows only where `Locate`
+       places them from there. A list of every place a group has a role is not built: [ERNDL-1728 Group page: Used in
+       lists every place the group has a role](https://linear.app/earendil/issue/ERNDL-1728).
+     - **A member's own groups open it** (review round 1; Mario, "(a) is fine"): `Person.groups`' rows carry the
+       group's `home` (its managing workspace, else Pi's id), and the person page's and `/me`'s group rows open the
+       group there. A member present nowhere can't hold Pi's `Workspace`, and `Locate` gives the empty workspace id no
+       home, so Pi's id comes with the row, read by the server. Rejected: opening only workspace-managed groups from the
+       list (a member present nowhere stuck for the rest); a page-wide Pi id object (broader than this needs).
+     - **Share's `opens`** of a group row uses the same home predicate as `Locate` (`groupAtHome`), so Share offers
+       a group's page wherever `Locate` opens it.
+     - **Nothing stored changes:** `Locate`'s answer gains the placement; the contracts move (`Locate` 3, `Person` 2,
+       the things store's 12).
+
+## App links and one rule for moves (ERNDL-1736, 2026-12-12)
+
+262. DECIDED (Mario, on [ERNDL-1736 App links: a target's address in the app drawing the page, adopted by the built-in
+     apps](https://linear.app/earendil/issue/ERNDL-1736)): **one rule for moves and links; a link never reads while it
+     renders.** Supersedes 231's move rule.
+     - **The rule** (`appOfLink`): a move or a link to a workspace whose own Opens with names a registered app opens in
+       that app; anything else (a workspace without one, a thing, a person, a group, a Settings face) stays in the app
+       drawing the page, which shows it as it chooses. `openTarget`, an app's links and the coding rail's rows follow
+       it; `appOfMove` (the app a target's path inherits) is gone. So an app named by the switcher's `?app=` lasts until
+       a move reaches a workspace opening with another app. Rejected: two rules (links by the place's own Opens with,
+       moves by the inherited one): inside an app drawn by `?app=` (Herd) a mention opening a session left for the
+       coding app while the app's links stayed. The cost: from the coding app a move to a place below a game lab no
+       longer lands in the lab; the lab itself does.
+     - **Only workspaces open with an app:** a thing never does; the app drawing the page shows it as it chooses, not
+       bound to the thing's registered views.
+     - **The rail's "Open in <App>" below a place opening with another app goes:** a session below a game lab is reached
+       in the lab by opening the lab. Rejected: a public "path's app" helper for it (one more name for one menu item),
+       a walk of its own in the rail (the base's rule twice). "Open in Coding" on a row whose tap leaves the coding app
+       stays.
+     - **No reads at render** (superseded by 265: links are arrival addresses by the target's ids, resolved on
+       arrival; `useAppLinks`, `useOpenAppLink` and the page host's pending open are gone. Mario: a broken page must
+       not bombard the server): nothing below the page bounds the holds it makes (references in use are never
+       capped; the server admits every hold), so a link that read per row would be a server object per row. A list's
+       links come from the rows its caller holds (`useAppLinks`, once per list, reading nothing); a target known by
+       id alone opens at the click (`useOpenAppLink`, one `Locate`; the page host's pending open joins a repeat of the
+       same target, for `openTarget` too). Rejected: a hook per target holding
+       its `Locate` (one per rendered row), a link filled on hover (no case needs it yet).
+     - **Names** (superseded by 265 but for `appOfLink`, which stays the arrival's rule; Mario): `appOfLink`,
+       `AppLinkTo`, `useAppLinks`, `useOpenAppLink`; "app link" in names.md.
+
+## Deleting a thing: the running calls (ERNDL-1251, 2026-12-13)
+
+263. DECIDED (the main session, Mario leaving both to it, then Mario asking for it built: [ERNDL-1251 Deleting a
+     thing: option R in the things layer](https://linear.app/earendil/issue/ERNDL-1251)): **165's running calls, built
+     (target §22 step 3).**
+     - **Counted per thing and per workspace.** Every method of a kind's object counts under its thing and under the
+       workspace it is held in, and the things store's `made` calls the same way; a removed thing's retirement, a
+       removed workspace's own `deleted` and its `workspaceGone` telling run again after the calls under their id that
+       ran beside them, until a run had none. Rejected: per thing only, leaving the per-workspace writes (a session's
+       agent thing writing its session's row, a kind's per-workspace rows written through a call on a thing held there)
+       to the "update existing rows" rule: a call inserting such a row is not covered by it. The cost: one more map
+       update per call: about 95 ns per call for both, 24 ns of it the workspace's, within the budget of 150 ns
+       (`bench/deletion.ts`, idle machine); per call about 360 bytes over the call unwrapped (the reaction to its
+       answer that ends the count, and each id's map entry added and dropped), no entry object (a count is a number per
+       id while calls run under it); per held object one wrapper per method (about 380 bytes for 6 methods,
+       `bench/things.ts`); per server reference one live read of its holder workspace's line. Rejected: keeping ids
+       whose calls ended for reuse (it saved about 160 bytes per call repeating one thing but cost about 120 more going
+       round many, measured with the bench's rotating calls), and an `async` wrapper (about 430 bytes per call). An
+       older holder's replacement of a removed method counts from its entry until it settles, however many current
+       methods it awaits.
+     - **One set per server process**, made and served (base-internal, `pi.things.calls`) by the things layer's facet,
+       base code never reloaded live: a kind plugin's reload keeps the counts, so a call draining on the old code is
+       still waited for. Rejected: counts per kind plugin generation, which lose a draining call when the things layer
+       and the kind reload together, and a separate base registry beside it (the things layer is the base now). Only a
+       test reloading `pi.things` starts fresh counts.
+     - **Each kind's contributor object reads the counts' registry, once per load of its plugin**, and that load's
+       thing objects use its reference, reading its value at each call: the contributor reloads with the kind's
+       plugin, so the reference never outlives the objects using it. Rejected: a registry read in each thing object's
+       factory (a declared dependency per attempt: about 780 bytes per held object, measured), and one count at module
+       level (outside the facet that serves it). Chord exposes no host to key a table of its own by.
+     - **A spared call is why the count follows the handler, not the abort:** a call that committed before the removal
+       is spared by the denial (Chord's "a call that committed answers"), its context not aborted, so its later writes
+       land after the clear; the count holds the run until its handler settles. A call that had not committed is
+       rejected and aborted, its writes cancelled.
+     - **Long calls are a limit, accepted:** a long call on a thing held in a workspace holds the workspace's cleanup
+       until it ends (the job waits; nothing blocks). Rule: a method never waits for its own thing's or workspace's
+       retirement.
+     - **A gone holder workspace denies the server**: a server reference held in workspace W to a thing living
+       elsewhere is denied once W's line is gone, so no call writes for W after its cleanup. Rejected: counting alone
+       (W's jobs have finished; a later call starts a new write).
+     - **`made`'s writes are a rule, not machinery**: `made` writes rows keyed by its thing and touches
+       per-workspace rows only as updates of rows still there; it is retried, also after its thing moved out of a
+       workspace that went since. Rejected: holding a workspace's cleanup for the pending makes of things that lived
+       there (their retries and restarts too): machinery for a case no kind needs. `making` likewise prepares only rows
+       keyed by its thing: a refused make clears by the thing's id, never a workspace-only row.
+
+## Kinds declare no view ids; one rule for registration fields (ERNDL-1404, ERNDL-1744, 2026-12-13)
+
+264. DECIDED (Mario, 2026-12-02, "yes", on [ERNDL-1404 Kinds declare no view ids; the page's registration is the one
+     list](https://linear.app/earendil/issue/ERNDL-1404); folded into [ERNDL-1744 The page API at its seam with
+     React](https://linear.app/earendil/issue/ERNDL-1744)): **a kind's page registration is the one list of its views.**
+     - `defineThing` and `defineWorkspace` take no `views`; nothing on the server read them, and the declared list
+       existed only to type `ThingPart`'s `part`, whose one caller passed `"Settings"`. `thingPage`'s and
+       `workspacePage`'s `views` are the list, the first the default. `ThingPart`'s `part` is `"Settings"`, `"Status"`
+       or any view id: a typo renders an empty part, as a wrong id did at runtime. Rejected: keeping the declaration
+       for the type (the ids twice, a load check that only compared the two lists).
+     - **One rule for registration fields** (Mario, 2026-12-13): ids are `id`, components `component`, icons `icon`,
+       and a part's `read` sits beside its component: `settings: { component, read? }`, `status: { component, read? }`,
+       `make: { component }`, `appView`'s Settings piece `settingsPiece` (its `settings` would clash with the part's
+       name). The registries keep the same names. Tokens keep their JSX names (`<Settings target />`). Rejected:
+       separate `settingsRead`, `statusRead` fields beside capitalised components (two places to keep in step).
+
+## Links by a target's ids: the arrival address (ERNDL-1744, 2026-12-13)
+
+265. DECIDED (Mario approving the page API's design, 2026-12-13, on [ERNDL-1744 The page API at its seam with
+     React](https://linear.app/earendil/issue/ERNDL-1744)): **a link names its target by its ids alone; the page resolves
+     it on arrival.** Supersedes 262's "No reads at render" and "Names" bullets; 262's rule (`appOfLink`) stays, applied
+     on arrival.
+     - **The problem:** a target's address needs its whole path from Pi, which a caller knowing only the target's ids
+       doesn't have. So a target known by id alone was a button, not a link (`useOpenAppLink`, a `Locate` at the
+       click): no Copy link, no new tab, no middle click. A list's links needed the caller to assemble the path and the
+       place's Opens with (`useAppLinks`, `AppLinkTo`), which a caller without it guessed (the hub recipe passed
+       `opensWith: null`, so its links never opened the place's own app). Four openers did one job (`openTarget`,
+       `useOpenWorkspace`, `useOpenAppLink`, `navigate(targetPath(…))`).
+     - **Options weighed:** a hook per rendered target holding its `Locate` (one server object per row, unbounded: the
+       reason 262 had no reads at render); links filled on hover or focus (a `Locate` per hovered row, and no address
+       for a copy before it); an address naming the target by its ids alone, resolved by the page that opens it.
+     - **Taken: the arrival address**,
+       `/at/w/<ws>[/t/<thing> | /p/<person> | /g/<group>][/settings][/-/<piece>][?from=<app> | ?app=<app> | ?view=<view>]`.
+       `useLinks()` answers `href(target, to?)` (the arrival address under the link base, made in the app drawing the
+       page, reading nothing: fifty rows are fifty strings), `open` (through the nearest view host; the page's moves
+       straight to the full address where the target's workspace is on the path the page shows, no read, else to the
+       arrival address) and `replace` (`open` in place of the current entry, for an app correcting an arriving
+       address into its own form; under a provider, the provider's `open`), each with a `Destination`: a piece (pins
+       the drawing app; dropped with none), Settings (the drawing app's declared Settings piece, else the generic face),
+       an app or a view outright, or the target's defaults. The page holds the target's `Locate` by its ids, resolves
+       the route by 262's rule (`arrivalOf`), decides it as any address and replaces the arrival address in place
+       with the full one; the full address holds the same `Locate`, so one lease spans the replace. Denied: "Not
+       available" at the arrival address, a history entry Back leaves, as a pasted link. `/w/…/settings` is the
+       generic face, never re-picked into an app (else a chosen generic fallback would bounce into another app); a
+       Settings piece is reached by an arrival naming the app it came `from`. Gone: `openTarget` (as an author API),
+       `useOpenWorkspace`, `useAppLinks`, `useOpenAppLink`, `AppLinkTo`, `targetPath` for authors, the page host's
+       pending open.
+     - **The cost:** a click on a link to a target off the shown path is a push and then a replace (two history calls,
+       one entry, one Back step), and the page shows nothing new until the target's `Locate` answers: one round trip
+       the old button spent at the click. A probe page with no page decision (a component test without the chrome)
+       resolves no arrival: its tests assert the arrival address the open pushes.
+
+## The page's holds: read, can, unavailable, the read warning (ERNDL-1744, 2026-12-13)
+
+266. DECIDED (Mario, 2026-12-13, "the combined design looks solid. implement it here", on [ERNDL-1744 The page API at
+     its seam with React](https://linear.app/earendil/issue/ERNDL-1744)): **a hold answers what its holder reads, as
+     snapshots; the raw reference never reaches page code.** target-api §5 and §18 state the API; this records why.
+     - **`read` is the follow and the re-render.** A holder names the state members it shows (`read`); its hold follows
+       the followed ones among them from its start, so the first answer carries them, and `held.data` has each one's
+       value whenever the hold is ready; the component renders again when any of them changes. Problem: the hold's
+       `follow` and the view's `useWatch` were two statements that drifted apart (a forgotten follow compiled, worked,
+       and paid a second round trip; a ready view still wrote a loading branch). Rejected: keeping `follow` plus
+       `useWatch` (one concept fewer, the drift kept). The cost: a member read is a re-render per change, so a holder
+       reads what it shows.
+     - **`can` is a snapshot per granted tick**: a tick's members and its methods bound to the reference, never the
+       reference; a grant change makes new snapshots and a new `held`, so a `memo` child given `held.can.write`
+       renders again when Write goes. Problem: the reference stayed the same object across a grant change, so a memo
+       kept the old rights (an Add box after Write was withdrawn). Rejected: the reference plus a `useLive` keyed on
+       `granted` (a docs rule, easy to miss).
+     - **A member `read` names that the grant doesn't give makes the hold `unavailable`**, never a ready hold with a
+       hole: `held.data` is total. A member only some readers have stays out of `read`, watched through its tick
+       (`useWatch(held.can.read?.member)`). A denial drops the data with it (no `held` while unavailable).
+     - **A member read and never used is reported**, once per component and member, at the component's unmount or
+       when the page hides (`reportWarning`), since it costs a re-render per change for nothing. A page hold
+       (`pageHold`) is exempt: it reads for later readers by design, so its hooks are never tracked. Rejected: a lint
+       (it can't see what a render reads at run time).
+     - **The host keys every view by its target** (the page's view, `HostedView`, `ThingPart`'s parts), so no state of
+       a view reaches the next target (a draft typed into one notebook written into the next); app frames are not
+       keyed by their focus. **`useAction(held).run` answers a `Result`** and never throws; its pending and error
+       belong to the resource's visit, so a late answer of another target sets nothing shown.
+
+## Several owners (ERNDL-1787, 2026-12-13)
+
+267. DECIDED (Mario, 2026-12-13: "we might want to be able to make more people owners" → "yes, file, have it build";
+     the main session on the plan of [ERNDL-1787 Owners: make more people owners of a
+     Pi](https://linear.app/earendil/issue/ERNDL-1787)): **an owner makes another person an owner, and removes one;
+     the machine's owner stays one.** target-api §10, §11 and §18 state the API; this records why.
+     - **Still no role:** the owner flag stays "who this machine belongs to", now possibly several people, per person
+       (`persons.owner`). Rejected: an owners tick reach (it would add a role kind to ticks). Every reader of the flag
+       asks "is this person an owner" live (`OwnerAccess`, `Me`, the picker, people-managed groups, the people lists,
+       All people), and the World follows a flag turned (219's patch into every people list, a person's change asking
+       their views and lists again), so nothing assumed one owner.
+     - **Where:** `AllPeople.setOwner({ person, owner })`, beside `removePerson`, on the object only owners hold, checked
+       at the write's turn. Rejected: `Person` (its owner holders get no tick; it is the person's own object).
+     - **The row with the flag:** being present everywhere and passing every Private place comes from the owner's
+       Admin row at Pi, not the flag (the rules read rows only). So the row is written with the flag and removed with
+       it in one commit; their other rows stay. Rejected: keeping the row on removal (a former owner would still pass
+       every Private place, and a row saying the owner flag set it would stand on a non-owner). Share and `Locate` show
+       an owner by that row (`from` Pi, set by the system as an owner), whatever nearer Admin row of theirs (a maker's,
+       a group's) gives the same rung; the rows stay as stored, so one taken off as owner shows that nearer row again.
+     - **The machine's owner stays an owner** (`machineOwnerStays`), so the owner link always signs in an owner; since
+       no owner is removed from the Pi, this one refusal is also the last-owner rule. The machine's owner's id is read
+       from the owner mark once when the store opens: the mark never changes after the first start, so this is no
+       cache of the flag, which is read from the persons rows each time. All people's rows say who it is
+       (`machineOwner`), so the page offers no act that always fails.
+     - **The page:** Make owner and Remove as owner on All people's person sheet, a person's page and Share's person
+       sheet, for owners, on other people's rows only (an owner steps down through another owner; the server doesn't
+       refuse it), each through its question saying what it grants or takes. Messages saying "the owner of this Pi" say
+       "an owner".
+     - **Wire versions:** `AllPeople` 3, `ThingsStore` 14, the local `PiPersonRows` 2. Nothing stored changed shape.
+
+## Kinds' placement: no one per place, `appliesOnlyBelow` (ERNDL-1800, 2026-12-14)
+
+268. DECIDED (Mario, 2026-12-14, on [ERNDL-1800 Kinds: drop onePerPlace (instructions many per place, hidden below
+     as needed); appliesBelow → appliesOnlyBelow; placement fields documented](https://linear.app/earendil/issue/ERNDL-1800),
+     with two calls the main session took on the plan, marked below; target §3, §5, §8, §14, §18; supersedes 229's
+     `onePerPlace`): **a kind is additive or `override`; instructions are any number per place.**
+     - **Problem:** instructions were one per place (`onePerPlace`), so a set of rules at a project was one text, and a
+       session below couldn't keep only some of them.
+     - **Taken (Mario):** `onePerPlace` dropped (the kind field, its catalog flag, its Settings rule set
+       `onePerPlaceStateOf`): every instructions thing from Pi down reaches a session's agents, the nearest place last,
+       but one hidden at a place on the way (Disable here, the Hide every additive thing has), which is left out there
+       and below while its siblings elsewhere keep it. The one-here rule stays for `override` kinds alone, one message
+       for the offer and the commit (`oneHere`). `appliesBelow` renamed `appliesOnlyBelow`, one name for the field and
+       its refusal.
+     - **The order within a place (the main session, on the plan):** each place's by name (`compareNames`), sorted by
+       the instructions part at each request; rejected: changing the holding's order for every kind.
+     - **`appliesOnlyBelow` everywhere a thing lands (the main session, folding in a review of the first build):** a kind
+       whose things only shape workspaces made below them (session defaults) lives nowhere that holds no workspaces:
+       not made there, not made with a new leaf, not moved there.
+     - **Configuration is the page registration's word** (Mario, the same day): `thingPage`'s `configuration: true`,
+       never read from the kind's views; Share's default and a session's "+ New" fold follow it. A registration that
+       says nothing, `thingPage(self, Kind)` too, is content (the main session: the simpler rule; it gives the recipe's
+       message of the day and some test kinds Share).
+     - Nothing stored changed: the flags are the things layer's data, outside every table and contract fingerprint.
+
+## A workspace's row facts apart from its info (ERNDL-1791, 2026-12-14)
+
+269. DECIDED (Mario, 2026-12-13, "go on the proposed api changes", the page audit's item F, on [ERNDL-1791 Workspace
+     contract: activity facts leave info](https://linear.app/earendil/issue/ERNDL-1791); target §8, §14, §18, §20;
+     amends 206's present `info`): **a workspace's row facts are `Workspace.activity`, apart from `info`.**
+     - **Problem:** `info` carried `touchedAt`, `attention` and `summary` beside what names the place. A session's every
+       turn changes them, so every reader of `info` for a name or a kind (about 30: the page host's and the apps' view
+       pick, the session frame and its header items, the rail, the pickers, Home, the Settings parts, an agent's own
+       `here`) got a new `info` and rendered again, while only the session header's mark draws the facts.
+     - **Options:** a memo on the scalars each reader uses, at each reader (every new reader must remember it); the
+       facts as their own member.
+     - **Taken:** the split. `Workspace` 4: `info` keeps the name, kind, parent, Opens with and the two defaults;
+       `activity` (`{ touchedAt, attention, summary }`) is `whileFollowed` and given by `present` (an inert holder has
+       none, as its `info` had no facts). The World follows a held line in two parts, each told only a change of what it
+       shows (a summary compared by value: a changed record decodes its JSON afresh), and a summary in use that changed
+       is told to the held workspaces' `activity` wherever it is judged (either registry's handler, or a write ahead of
+       them).
+     - **Cost:** one World attachment for a held workspace's facts, shared by all its holders: Chord attaches a
+       `self.follow` source with its object, whatever marks its member. A caller's `Workspace` object follows it only
+       while its own `activity` is followed, and nothing crosses a link unless a holder reads it.
+     - Nothing stored changed: the same rows and columns; the contract and the local `workspace-line` (2) bump.
+
+## Things kept from files (ERNDL-1841, 2026-12-15)
+
+270. DECIDED (Mario, 2026-12-15, the configuration and policy design's answers "all as recommended", on [ERNDL-1841
+     Things kept from files](https://linear.app/earendil/issue/ERNDL-1841); target §4 "Kept things", §8, §14, §18):
+     **a thing a plugin keeps in step with a config file is a kept thing: a keyed thing marked with its keeper, layer
+     and file from its first commit.**
+     - **Problem:** a file (the Pi's `mcp.json`, the admin's) declares things: people and agents mustn't delete or move
+       them (the file would bring them back, or a delete would quietly drop an admin's server), but they share, rename
+       and sign in to them. `fixed` doesn't fit: it is never removed, also not by server code, and a file's entry goes.
+     - **Options:** `fixed` with a server-only exception; a new `kept` make option beside `fixed`; marking a live thing
+       kept later (`setKept`).
+     - **Taken:** `kept` (`KeptClaim`: keeper, layer, file and the file's generation), only on a server make in Pi with
+       a key and not fixed. Kept from birth, never marked later: a kept make whose id is a live thing nobody keeps (or
+       another keeper's, or one moved out of Pi) refuses (`keptOtherwise`), so a check of `kept` before a write can't
+       race a marking. It lives only in Pi; nobody moves it; people and agents never remove it (`keptStays`); server
+       code does (`Things.remove`'s `kept`, its keeper by convention: the store can't tell plugins' server code apart).
+       The words: a *keyed* thing is any thing made with a key (what "kept" meant before), a *kept* thing one kept from
+       a file.
+     - **Fenced writes:** every write a keeper decides from a state of its file commits only while that state's
+       generation is the file's current one (`staleConfig`): the make's first commit (and before `making`, after its
+       pending job's commit, so a stale state prepares nothing), the live step's layer write, the removal (one write in
+       Pi whose check finds the row still its keeper's from that file, a row gone meanwhile included, `keptChanged`).
+       A write queued before a newer state commits nothing.
+     - **The layer is display:** `keptLayer` is written in the first commit and then only by a kept make's live step
+       when it differs (unchanged writes nothing, no sequence). Authority is never judged by it (policy reads the
+       keeper's declarations).
+     - **Words per layer:** the lock line and `keptStays` have a text for each config layer, `organization` included,
+       though no keeper reads an organization's file yet: `KeptClaim`'s layer is `ConfigLayer` (all three), and the
+       texts are keyed by it, so every layer a claim can carry has its words.
+     - **Things named by key:** a config file names a keyed thing as `{ "thing": "<kind>:<key>" }`, a seeded one as
+       `{ "thing": "<kind>" }`, read once where it is applied (`namedThing`, `keyedThingId`); nothing is followed. Not
+       "reference": Chord's word for a held object.
+     - **Stored:** `pi.things.things` version 2 adds `keptBy` (`""`: nobody), `keptLayer`, `keptFile` and index
+       `by_keeper` (keeper, file, thing), no data step; `ThingsStore` 19, `Things` 8, the lists 3, `Locate` and its
+       source 5.
+     - **The keeper's loop** (`keepThingsFrom`): every verdict of a pass (keep, hold, refuse, wait, off, remove) is
+       decided from one read of the file's state and the keeper's rows before anything is written, so a pass never
+       acts on half a file; a key no layer names is removed only when every layer was read whole or is absent. Its
+       declarations (what policy judges) are withdrawn per id the moment a state no longer lets that entry win as
+       prepared, never per file, so an unrelated edit withdraws nothing; only a pass's new preparation brings one back.
+       The make commits the value the keeper prepared (placed once). A pass wakes on the file's generation, its kinds'
+       registrations (a hot reload's too), a restore's end, device policy's part for its kinds, and the keeper's own
+       dependencies.
+
+## Device policy's restrictions in the things layer (ERNDL-1845, 2026-12-16)
+
+271. DECIDED (Mario, 2026-12-15, the configuration and policy work's open decisions taken as recommended, on [ERNDL-1845
+     Policy: restrictions](https://linear.app/earendil/issue/ERNDL-1845); target §4 "Device policy: a kind an admin may
+     restrict"): **an admin's `make`, `allow` and `deny` bind in the things layer; a blocked thing gives no answer.**
+     - **Problem:** every kind's `make` was its plugin's, every thing answered by its roles, server code held whatever
+       had a row, and a connection ran whatever its document said: an admin couldn't keep a Pi off an MCP server or a
+       model provider.
+     - **Options for a blocked thing:** (a) listed with no ticks, (b) hidden from lists, (c) no answer at all, a
+       manager's bare row with the reason and Delete. **Taken: (c)**: every reader that treats an answer as leave to act
+       (`Gives`, `answerOf`, a make's requirement, the agents' answers) gets nothing; `placedOf` still locates it.
+       `listedThingAnswer` differs from `thingAnswer` only for a kind no plugin registers (kept listed as unavailable).
+     - **Existing things blocked by `make`:** yes, for restrictable kinds. An interface's entry binds every kind
+       implementing it (a third party's kind can't escape it by declaring no `restrict`) when the interface's owner
+       lets policy restrict it (`thingInterface`'s `restrict`: model providers and machines, not key vaults); a seeded
+       kind is never restricted (This device implements the machines' interface and exists whatever the policy).
+       Whether an interface may be restricted is read from its owner's registration, as the set of interfaces policy
+       may not restrict, not from each implementing kind's facts: an interface whose owner isn't registered (its plugin
+       reloading or off) binds meanwhile (fail closed, as a kind no plugin registers is held back), and an entry on an
+       unrestrictable interface is reported not applied whatever implements it.
+     - **What a thing runs is a fact of its row, with a durable mark** (`runsState`, `runs`, `runsMark`): the owner marks
+       before it writes and settles from its committed value after; the thing is closed for everyone from the mark's
+       commit to the settle's. A second mark replaces a leftover one, so the row never reopens; a settle of an older
+       token is dropped. Older rows start unjudged and a pass through the kind's `recover` hook settles them.
+     - **Fail closed:** a restricting layer that can't be read with nothing held blocks every kind a restriction could
+       govern (restrictable, or of any interface but an unrestrictable one: a key vault stays open); an entry that can't be
+       applied blocks its kind; no installed policy refuses `unavailable`.
+     - **Stored:** `pi.things.things` version 3 adds `runsState` (unjudged by default), `runs`, `runsMark` and indexes
+       `pending_runs` (state, kind, archived, thing) and `by_kind`, no data step; `ThingsStore` 20, `Things` 9, the
+       lists 4 (a row's `blocked`), `Locate` and its source 6, `ThingKindsView` 2 (`policies`), `ThingKinds` and
+       `KindHooks` 2.
+     - **Cost:** a row's judgement is memoized per row, snapshot and registration (a lock's part, two map reads, on
+       every call); a policy change re-judges the changed kinds' and things' rows by key, nothing else; an unchanged
+       kind keeps its merged policy's object across installs, so listeners compare slices by identity.
+
+## A seeded kind's values and locks from the config files (ERNDL-1844, 2026-12-16)
+
+272. DECIDED (Mario, 2026-12-15, the configuration and policy design's answers "all as recommended", on [ERNDL-1844
+     Policy: values and locks](https://linear.app/earendil/issue/ERNDL-1844); target §4 "Device policy: a seeded kind's
+     values and locks"): **a seeded kind's thing takes values from `pi.json`, pushed per field when the file's field
+     changes, and a layer may lock them: a check at every store write's commit, the seed gated until the store reads
+     the locked values.**
+     - **Problem:** seeded switches and defaults lived only in the store: a Nix user couldn't declare "bash off", an
+       admin couldn't fix the `mcp.json` switches off, and a project's Override here turned bash back on.
+     - **Pushed on change, per field** (not once, not per entry): a person's later change stands until that field
+       changes in the file. The record (`PolicyPushed`) keeps the file value last pushed, so a field is pushed again
+       only when the file's differs; a record names what was pushed (B pushed, file now A: pushed again). It is cleared
+       before `apply` (a crash in between pushes again: the one at-least-once window) and written on `apply`'s answer
+       alone, never read back. Fields no layer names any more lose their records at the install that drops them; no
+       generation is stored (the config reader counts per process), a removal boundary lives in memory.
+     - **A lock is a value check at the commit** (`checkLocks` in each value field's store write, server code's
+       included), binding only the seeded thing: a write leaving the field as it is or writing the locked value passes.
+       It holds the same while the lock is requested (`gates`) and in force (`locked`), so nothing divergent lands
+       between a push's read and its settle. Not a check in `apply` alone: any writer (a page, an agent, another
+       plugin's server code) goes through the store.
+     - **The locked value is the stored form, bound before the push** (coding tools store `["write", "bash"]` for the
+       file's `["bash", "write"]`): every locked field frozen from the request until the pusher binds its converted
+       value; verified by a read, never inferred from a record or an earlier state. A whole-switch lock (a kind whose
+       lock withholds ticks) freezes every field, also those the file doesn't set.
+     - **A lock that can't apply:** the Pi's own is released (the person's file, their problem to fix); device policy's
+       or the organization's holds the seed closed (failing open would break the admin's intent). The deadline (a
+       minute from the request, the client's wait) belongs to the request, not to a wait, so a hanging push can't keep
+       a gate.
+     - **While locked:** the seed comes down everywhere (no hide, no quiet place keeps it out), other things of the
+       kind give no answer, hiding the seed is refused, the withheld ticks (`lock.withholds`, declared and checked at
+       registration) leave every rung's set while in force; server code keeps every tick.
+     - **Stored:** `pi.things.policy-pushed` version 1 (new: an older store opens with it empty, so its first start
+       pushes every entry once); `ThingsStore` 23 (its pushers' members).
+
+## Moving needs Share on what moves (2026-12-18)
+
+273. DECIDED (Armin, on the security review before the release): **a move needs Share's check on what moves**, beside
+     Move at both ends: `moveWorkspace` Share in the moved workspace, `moveThing` Share at `from` and Admin on the
+     thing as seen from there (`moveWorkspaceCheck`, `moveCheck`; `MovePreview`'s admission too). Supersedes the "let
+     in on the thing" rule of `moveThing`, which Share's check covers.
+     - **Problem:** a move decides who gets what moves, and the maker of a place is its Admin. An Editor at A made
+       project B in A (Admin of B as its maker), then moved a session S of A into B: the check asked only Move at A
+       and at B, and B's Admin row came down to S, past Private. A Private session they didn't see, its transcript,
+       its agent and its roles became theirs; a thing moved the same way gave them its Admin ticks (a model
+       provider's Configure). A session's agents, Editors with Move, could do it under a prompt injection.
+     - **Why Share:** moving changes who gets it as sharing does, so who may share it moves it; one sentence to
+       explain, the check Share already has. Rejected: refusing a move that raises the mover's own rung (compare the
+       rung before and after: Private, hidden-from-above, rows on things and capped rungs from above each a case to get
+       right, and a refusal hard to explain: "you may move this to X but not to Y"); it also left an Editor free to
+       carry a colleague's session out of a shared project.
+     - **The cost:** an Editor moves only what they may share (what they made, or were given Admin on); a session's
+       agents, Editors in it, no longer move their own session or what they made in it (they make it where it
+       belongs). Archive and Remove keep needing only Move above.
+     - **The page:** Move is offered only where Share's check holds: a place's own Share (`usePlaceActs`' `moveTo`,
+       the rail's and the Settings' Move), a thing row's `shares` (`RailRow.shares`, the row sheet, the thing's
+       Settings); a bare row never offers Move.

@@ -1,59 +1,61 @@
-// `Invite { workspace, thing?, onClose }` (target §10, §18): the invite sheet, for a Share holder. The rung the link
-// gives (any of the four: an Admin link may be used more than once, so the sheet says what it hands out), its target
-// (this place, or one thing living or coming down here that the reader may share; one that leaves the list holds
-// the link until the person chooses again, never this place in its stead), its uses (one, a number, or
-// unlimited), how long it is valid (an hour to 90 days, 7 days by default), an optional group (the groups an invite
-// from here may join, `usePicker`'s `inviteGroup`), the inviter's note ("for Leo": the newcomer names themself), and a
-// preview in words per thing of what a newcomer would see (`invitePreview`, from `useThings` and the kinds' tables on
-// the page). Then the link to copy (`Workspace.invite`); its secret is only in its fragment.
+// `Invite { workspace, thing?, note?, onClose }` (target §10, §18): the invite sheet, for a Share holder. Its link always
+// points at what the Share it opens from is about: the place, or `thing` there (a thing's own Share); the group page
+// opens it with its role and group chosen to begin with. Two things are asked in place: the link's name ("Leo": its name
+// for Admins here, and for a one-use link the newcomer's suggested name; the line under it says so), and Their role,
+// a pick of the four rungs (Participant to begin with). The rest folds into Options, its line saying what they are now
+// ("Unlimited uses · valid for 1 day"): Uses (unlimited to begin with, one, or a number, its field inline), Valid for
+// (an hour to 90 days, a day to begin with), Also into a group (None or one of the groups an invite from here may join,
+// `usePicker`'s `inviteGroup`, in a sheet). An Admin link used more than once says what it hands out. For a session,
+// the machines its own agents work on (`InviteAgents`), which a newcomer who may send to them reaches. Then one Create
+// link, and the link to copy (`Workspace.invite`), shown again from its row in Share by link (`LinkRows`). A
+// link the server answered relative (the Pi has no public address) is completed with the page's origin; on a loopback
+// address that link works only on this device, which the sheet says, with the ways other plugins offer to reach the Pi
+// (`PublicAddressParts` at `invite`).
 
+import { Button, CopyButton, Input, Stack, Text } from "@earendil-works/elanor-react";
 import {
-	Button,
-	CopyButton,
-	Dropdown,
-	Field,
-	Input,
-	SegmentedControl,
-	Stack,
-	Text,
-} from "@earendil-works/elanor-react";
-import {
-	BACKGROUND_CONTEXT,
+	type AgentsThing,
 	type GroupId,
+	InviteAgents,
 	type InviteUses,
-	MachineV1,
+	isLoopback,
+	RUNGS,
 	type Rung,
 	type ThingId,
 	type ThingListRow,
 	type WorkspaceId,
-	withAbortSignal,
-	withTicks,
 } from "@earendil-works/p4/v1";
+import { MachineV1 } from "@earendil-works/p4/v1/environments";
 import {
-	compareNames,
+	GroupIcon,
+	InputRow,
+	locatedThing,
+	PickRow,
+	RowList,
+	RowNote,
 	SheetFrame,
 	useAction,
 	useHeld,
-	useManagedThings,
+	useLocate,
 	useMessages,
-	useMessageText,
 	useNames,
-	useNarrowViewport,
-	usePopup,
+	useSheet,
 	useThings,
-	useWatch,
 	useWorkspace,
+	ValueRow,
 } from "@earendil-works/p4/v1/web";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ActionError } from "./action-error.tsx";
-import { useDialog } from "./dialog.ts";
-import { previewLines } from "./invite-preview.ts";
-import { ThingKindsView } from "./kinds-view.ts";
+import { useDialog, usePicker } from "@earendil-works/p4/v1/web/kit";
+import { useMemo, useState } from "react";
+import { PublicAddressPartsAt, SharePartsAt } from "./contract.web.ts";
+import { ErrorLine } from "./error-line.tsx";
+import { HoldError } from "./hold-error.tsx";
+import styles from "./invite.module.css";
 import { page, RUNG_WORD } from "./page-messages.ts";
-import styles from "./page-parts.module.css";
-import { PartyPicker } from "./party-picker.tsx";
-import { RUNGS } from "./rungs.ts";
+import { PickSheet } from "./pick-sheet.tsx";
+import { QrImage } from "./qr-image.tsx";
+import { FoldRow } from "./rows.tsx";
 import type { ShareTicks } from "./share-ticks.ts";
+import { INFO } from "./workspace-info.ts";
 
 /** How long an invite may be valid, the first an hour, the rest days (the wire allows a minute to 90 days). */
 const VALID = [
@@ -61,8 +63,19 @@ const VALID = [
 	...[1, 7, 30, 90].map((days) => ({ key: String(days), ms: days * 24 * 60 * 60 * 1000 })),
 ] as const;
 
-/** The default validity: 7 days. */
-const SEVEN_DAYS = "7";
+/** The default validity: a day. */
+const ONE_DAY = "1";
+
+/** How long a link made without asking is valid (Copy invite link…): the sheet's default. */
+export const LINK_VALID_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * How often a link giving `role` made without asking may be used (Copy invite link…): the sheet's default, unlimited;
+ * one for an Admin link, as a link copied without a question can't warn that everyone opening it becomes an Admin.
+ */
+export function linkUses(role: Rung): InviteUses {
+	return role === "admin" ? 1 : "unlimited";
+}
 
 /** How many times the link may be used, as the sheet asks it. */
 type Uses =
@@ -70,87 +83,138 @@ type Uses =
 	| { readonly kind: "count"; readonly text: string }
 	| { readonly kind: "unlimited" };
 
-/** The invite sheet of `workspace`, its target `thing` there to begin with when given. */
+/** The group the link joins, as chosen: its id and name. */
+type Joins = { readonly group: GroupId; readonly name: string };
+
+/** The sheet the invite sheet opens over itself: the group's choices. */
+const GROUP = "group";
+
+/**
+ * The invite sheet of `workspace` (of `thing` there when given), to begin with: the link's name `note` (empty when not
+ * given), the role `role` (Participant when not given), joining group `group` (none when not given); the person may
+ * change each.
+ */
 export function Invite({
 	workspace,
 	thing,
+	note: initialNote = "",
+	role: initialRole = "participant",
+	group: initialGroup,
 	onClose,
 }: {
 	readonly workspace: WorkspaceId;
 	readonly thing?: ThingId;
+	readonly note?: string;
+	readonly role?: Rung;
+	readonly group?: Joins;
 	readonly onClose: () => void;
 }) {
 	const { t } = useMessages(page);
+	const names = useNames();
 	const { sheet, open } = useDialog(onClose);
-	// A phone's segments are 48 px tall (page.md's touch targets).
-	const segment = useNarrowViewport() ? styles.touch : undefined;
-	const held = useWorkspace(workspace);
-	const info = useWatch(held.kind === "ready" ? held.ref.info : undefined);
-	const share = withTicks(held.kind === "ready" ? held.ref : undefined, "share");
-	const targets = useTargets(workspace);
-	const [note, setNote] = useState("");
-	const [role, setRole] = useState<Rung>("participant");
-	// The person's choice: a thing, or this place (`undefined`); kept as chosen, whatever the list does meanwhile.
-	const [chosen, setTarget] = useState<ThingId | undefined>(thing);
-	const target = linkTarget(chosen, targets);
-	const [uses, setUses] = useState<Uses>({ kind: "one" });
-	const [valid, setValid] = useState<string>(SEVEN_DAYS);
-	const [group, setGroup] = useState<{ readonly group: GroupId; readonly label: string } | undefined>(undefined);
-	// The link made, and the note it was made with.
+	const held = useWorkspace(workspace, INFO);
+	const info = held.kind === "ready" ? held.held.data.info : undefined;
+	const share = held.kind === "ready" ? held.held.can.share : undefined;
+	// A thing's link names the thing (the same hold its Share holds for its path), else the place.
+	const shared = locatedThing(useLocate(thing === undefined ? undefined : { kind: "thing", workspace, thing }));
+	const [note, setNote] = useState(initialNote);
+	const [role, setRole] = useState<Rung>(initialRole);
+	const [uses, setUses] = useState<Uses>({ kind: "unlimited" });
+	const [valid, setValid] = useState<string>(ONE_DAY);
+	const [group, setGroup] = useState<Joins | undefined>(initialGroup);
+	// Options folded to begin with (the defaults fit most links), unfolded when the opener chose a group: the group shows.
+	const [options, setOptions] = useState(initialGroup !== undefined);
+	// The link made, as the server answered it, and the note it was made with.
 	const [made, setMade] = useState<{ readonly url: string; readonly note: string } | undefined>(undefined);
-	const action = useAction();
+	const action = useAction(share);
+	const validWords = useValidWords();
 	if (!open) return null;
 	const count = usesOf(uses);
+	// A link being made: the form stays as it was sent until its answer, never showing a link it doesn't make.
+	const frozen = action.pending;
 	return (
-		<SheetFrame onClose={sheet.close} title={t("inviteTitle", info?.name ?? "")}>
-			<div className={styles.fields} data-things-invite={workspace}>
+		<SheetFrame onClose={sheet.close} title={t("inviteTitle")}>
+			<div className={styles.sheet} data-things-invite={workspace}>
+				<p className={styles.place} data-things-invite-to="">
+					{shared !== undefined
+						? names.thing(shared.kind, shared.name)
+						: info === undefined || thing !== undefined
+							? ""
+							: names.place(info.kind, info.name)}
+				</p>
 				{made === undefined ? (
 					<>
-						<Field.Root>
-							<Field.Label>{t("inviteNote")}</Field.Label>
-							<Input data-things-invite-note="" onValueChange={(value: string) => setNote(value)} value={note} />
-							<Field.Description>{t("inviteNoteHint")}</Field.Description>
-						</Field.Root>
-						<Stack gap="xSmall">
-							<Text>{t("inviteRole")}</Text>
-							<SegmentedControl.Root
-								onValueChange={(value) => setRole(RUNGS.find((each) => each === value[0]) ?? "participant")}
-								value={[role]}
-							>
-								{RUNGS.map((each) => (
-									<SegmentedControl.Item
-										className={segment}
-										data-things-invite-role={each}
-										key={each}
-										value={each}
-									>
-										{t(RUNG_WORD[each])}
-									</SegmentedControl.Item>
-								))}
-							</SegmentedControl.Root>
-						</Stack>
-						<TargetField chosen={chosen} onTarget={setTarget} targets={targets} />
-						<UsesField onUses={setUses} uses={uses} />
+						<div className={styles.note}>
+							<RowList>
+								<InputRow
+									autoFocus
+									data={{ "data-things-invite-note": "" }}
+									label={t("inviteNoteLabel")}
+									onChange={(text) => (frozen ? undefined : setNote(text))}
+									placeholder={t("inviteNotePlaceholder")}
+									value={note}
+								/>
+							</RowList>
+							<RowNote>{t("inviteNoteLine")}</RowNote>
+						</div>
+						<RowList>
+							<PickRow
+								pending={frozen}
+								presentation="dropdown"
+								data={{ "data-things-invite-role": role }}
+								label={t("inviteRole")}
+								onPick={setRole}
+								options={RUNGS.map((rung) => ({ value: rung, label: t(RUNG_WORD[rung]) }))}
+								value={role}
+							/>
+							<FoldRow
+								count={undefined}
+								data={{ "data-things-invite-options": options ? "open" : "folded" }}
+								description={
+									options ? undefined : (
+										<OptionsLine group={group} uses={uses} valid={valid} workspace={workspace} />
+									)
+								}
+								label={t("inviteOptions")}
+								onToggle={() => setOptions(!options)}
+								open={options}
+							/>
+							{options ? (
+								<>
+									<UsesRows frozen={frozen} onUses={setUses} uses={uses} />
+									<PickRow
+										pending={frozen}
+										presentation="dropdown"
+										data={{ "data-things-invite-valid": valid }}
+										label={t("expiresIn")}
+										onPick={setValid}
+										options={VALID.map(({ key }) => ({ value: key, label: validWords(key) }))}
+										value={valid}
+									/>
+									<GroupRow frozen={frozen} group={group} onGroup={setGroup} workspace={workspace} />
+								</>
+							) : null}
+						</RowList>
 						{role === "admin" && count !== 1 ? (
-							<Text className={styles.hint} data-things-invite-admin-many="">
-								{t("inviteAdminMany")}
-							</Text>
+							<RowNote data={{ "data-things-invite-admin-many": "" }}>
+								{t(thing === undefined ? "inviteAdminMany" : "inviteAdminManyThing")}
+							</RowNote>
 						) : null}
-						<ValidField onValid={setValid} valid={valid} />
-						<GroupField group={group} onGroup={setGroup} workspace={workspace} />
-						<Preview group={group?.group} role={role} share={share} target={target} workspace={workspace} />
-						<ActionError text={action.error} />
+						<SessionMachines share={share} workspace={workspace} />
+						<SharePartsAt slot="invite" workspace={workspace} {...(thing === undefined ? {} : { thing })} />
+						<ErrorLine text={action.error} />
 						<Button
+							className={styles.create}
 							data-things-invite-go=""
-							disabled={share === undefined || target === undefined || count === undefined || action.pending}
+							disabled={share === undefined || count === undefined || action.pending}
 							onClick={() =>
 								action.run(async (ctx) => {
-									if (share === undefined || target === undefined || count === undefined) return;
+									if (share === undefined || count === undefined) return;
 									const trimmed = note.trim();
 									const link = await share.invite(
 										{
 											...(trimmed === "" ? {} : { note: trimmed }),
-											...(target.kind === "thing" ? { target: { thing: target.thing } } : {}),
+											...(thing === undefined ? {} : { target: { thing } }),
 											role,
 											uses: count,
 											expires: VALID.find(({ key }) => key === valid)?.ms,
@@ -158,27 +222,224 @@ export function Invite({
 										},
 										ctx,
 									);
-									setMade({ url: new URL(link.url, location.origin).href, note: trimmed });
+									setMade({ url: link.url, note: trimmed });
 								})
 							}
 						>
-							{t("makeLink")}
+							{t("createLink")}
 						</Button>
 					</>
 				) : (
-					<Stack gap="small">
+					<Stack align="center" className={styles.made} gap="small">
 						<Text data-things-invite-for="">
 							{made.note === "" ? t("inviteLink") : t("inviteLinkFor", made.note)}
 						</Text>
-						<Input data-things-invite-url="" readOnly value={made.url} />
-						<CopyButton data-things-invite-copy="" value={made.url}>
-							{t("copy")}
-						</CopyButton>
+						<Text className={styles.muted}>{t("inviteLinkAgain")}</Text>
+						<LinkToCopy url={made.url} />
 					</Stack>
 				)}
 			</div>
 		</SheetFrame>
 	);
+}
+
+/** Valid for's choices in words: "1 hour", "1 day", "7 days". */
+function useValidWords(): (key: string) => string {
+	const { t } = useMessages(page);
+	return (key) => (key === "hour" ? t("hour") : t("days", Number(key)));
+}
+
+/** The folded Options' line: what the link's uses, validity and group are now ("Unlimited uses · valid for 1 day"). */
+function OptionsLine({
+	workspace,
+	uses,
+	valid,
+	group,
+}: {
+	readonly workspace: WorkspaceId;
+	readonly uses: Uses;
+	readonly valid: string;
+	readonly group: Joins | undefined;
+}) {
+	const { t } = useMessages(page);
+	const validWords = useValidWords();
+	const count = usesOf(uses);
+	const used =
+		count === "unlimited" ? t("usesUnlimitedLine") : count === undefined ? t("usesUnsetLine") : t("usesLine", count);
+	const line = t("inviteOptionsLine", used, validWords(valid));
+	return group === undefined ? line : <GroupLine group={group} line={line} workspace={workspace} />;
+}
+
+/** The folded Options' line with the group it joins, named as Also into a group names it (`nameOf`). */
+function GroupLine({
+	workspace,
+	group,
+	line,
+}: {
+	readonly workspace: WorkspaceId;
+	readonly group: Joins;
+	readonly line: string;
+}) {
+	const { t } = useMessages(page);
+	const name = nameOf(useJoinable(workspace), group);
+	return <>{t("inviteOptionsGroup", line, name)}</>;
+}
+
+/**
+ * Invite link `url` as the server answered it, to copy: completed with the page's origin when relative (the Pi has no
+ * public address), the note that it works only on this device where the page is on a loopback address (with the
+ * plugins' ways to reach the Pi), and its QR code. The invite sheet's made link and a link's Show link both.
+ */
+export function LinkToCopy({ url, autoFocus = false }: { readonly url: string; readonly autoFocus?: boolean }) {
+	const { t } = useMessages(page);
+	const absolute = new URL(url, location.origin);
+	const local = !URL.canParse(url) && isLoopback(absolute);
+	return (
+		<Stack align="center" className={styles.link} data-things-link-to-copy="" gap="small">
+			<Input autoFocus={autoFocus} className={styles.url} data-things-invite-url="" readOnly value={absolute.href} />
+			<CopyButton data-things-invite-copy="" value={absolute.href}>
+				{t("copy")}
+			</CopyButton>
+			{local ? <LocalOnly /> : null}
+			<div className={styles.qr}>
+				<QrImage label={t("qrCodeLabel")} text={absolute.href} />
+			</div>
+		</Stack>
+	);
+}
+
+/** Under a link that works only on this device: says so, then the plugins' ways to reach the Pi, if any. */
+function LocalOnly() {
+	const { t } = useMessages(page);
+	return (
+		<>
+			<Text className={styles.muted} data-things-invite-local="">
+				{t("inviteLinkLocal")}
+			</Text>
+			<PublicAddressPartsAt slot="invite" />
+		</>
+	);
+}
+
+/** Uses: one, a number (its field inline under it, starting empty: Create waits for one typed), or unlimited. */
+function UsesRows({
+	uses,
+	frozen,
+	onUses,
+}: {
+	readonly uses: Uses;
+	/** A link being made: read only. */
+	readonly frozen: boolean;
+	readonly onUses: (uses: Uses) => void;
+}) {
+	const { t } = useMessages(page);
+	return (
+		<>
+			<PickRow
+				pending={frozen}
+				presentation="dropdown"
+				data={{ "data-things-invite-uses": uses.kind }}
+				label={t("inviteUses")}
+				onPick={(kind) =>
+					onUses(kind === "count" ? { kind, text: "" } : kind === "unlimited" ? { kind } : { kind: "one" })
+				}
+				options={[
+					{ value: "one", label: t("usesOne") },
+					{ value: "count", label: t("usesNumber") },
+					{ value: "unlimited", label: t("usesUnlimited") },
+				]}
+				value={uses.kind}
+			/>
+			{uses.kind === "count" ? (
+				<InputRow
+					autoFocus
+					data={{ "data-things-invite-count": "" }}
+					label={t("usesCount")}
+					onChange={(text) => (frozen ? undefined : onUses({ kind: "count", text }))}
+					placeholder="5"
+					value={uses.text}
+				/>
+			) : null}
+		</>
+	);
+}
+
+/**
+ * Also into a group: None, or one of the groups an invite from here may join (`usePicker`'s `inviteGroup`). The chosen
+ * group is named as the rows held name it now (renamed while the sheet is open), by the name it was chosen with while
+ * they load or once it left them: the pick stays.
+ */
+function GroupRow({
+	workspace,
+	group,
+	frozen,
+	onGroup,
+}: {
+	readonly workspace: WorkspaceId;
+	readonly group: Joins | undefined;
+	/** A link being made: read only. */
+	readonly frozen: boolean;
+	readonly onGroup: (group: Joins | undefined) => void;
+}) {
+	const { t } = useMessages(page);
+	const sheet = useSheet();
+	const { listed, groups } = useJoinable(workspace);
+	return (
+		<>
+			<ValueRow
+				data={{ "data-things-invite-group": group?.group ?? "" }}
+				label={t("inviteGroup")}
+				onChoose={frozen ? undefined : () => sheet.open(GROUP)}
+				value={group === undefined ? t("groupNone") : nameOf({ groups }, group)}
+			/>
+			<ErrorLine text={listed.kind === "failed" ? listed.error : undefined} />
+			{sheet.isOpen(GROUP) ? (
+				<PickSheet
+					choices={[
+						{ key: "", label: t("groupNone"), current: group === undefined },
+						...[...groups]
+							.sort((a, b) => a.name.localeCompare(b.name))
+							.map((each) => ({
+								key: each.group as string,
+								label: each.name,
+								Icon: GroupIcon,
+								current: each.group === group?.group,
+							})),
+					]}
+					data="group"
+					onClose={sheet.close}
+					onPick={(key) => {
+						onGroup(groups.find((each) => each.group === key));
+						sheet.close();
+					}}
+					title={t("inviteGroup")}
+				/>
+			) : null}
+		</>
+	);
+}
+
+/** The groups an invite from `workspace` may join (`usePicker`'s `inviteGroup`), held whole, by id and name. */
+function useJoinable(workspace: WorkspaceId) {
+	const listed = usePicker(workspace, { purpose: "inviteGroup" });
+	const groups = useMemo(
+		() =>
+			listed.kind !== "ready"
+				? []
+				: listed.rows.flatMap((row) =>
+						row.party.kind === "group" ? [{ group: row.party.group, name: row.name }] : [],
+					),
+		[listed],
+	);
+	return { listed, groups };
+}
+
+/**
+ * `group`'s name as the joinable groups name it now (renamed while the sheet is open), else the name it was chosen
+ * with (while they load, or once it left them: the pick stays).
+ */
+function nameOf(joinable: { readonly groups: readonly Joins[] }, group: Joins): string {
+	return joinable.groups.find((each) => each.group === group.group)?.name ?? group.name;
 }
 
 /** The uses the sheet's choice sends (`undefined`: a number not yet a whole count of at least one). */
@@ -196,303 +457,38 @@ function usesOf(uses: Uses): InviteUses | undefined {
 }
 
 /**
- * The things an invite from `workspace` may name, by name: those the reader may share there (each row's `shares`, the
- * World's per-thing decision by the rule the write checks), live as the list is, managed rows too (`undefined` while it
- * loads). Hidden ones apply to nobody.
+ * For a session, the machines its own agents work on now (`InviteAgents`, the same whatever the link): a newcomer who
+ * may send to the agent reaches them through it. Held for a Share holder only; nothing where no agent has a machine.
  */
-function useTargets(workspace: WorkspaceId): readonly ThingListRow[] | undefined {
-	// The management listing: a thing its reader may share without being let in on (Share only) is a target too.
-	const listed = useManagedThings(workspace);
-	const rows = listed.kind === "ready" ? listed.rows : undefined;
-	return useMemo(() => rows?.filter((row) => !row.hidden && row.shares).sort(compareNames), [rows]);
-}
-
-/** Where a link goes: this place, or one thing there. */
-type LinkTarget = { readonly kind: "place" } | { readonly kind: "thing"; readonly thing: ThingId };
-
-/**
- * The link's target as `chosen` names it: this place only when the person chose it (`chosen` undefined); a thing only
- * while `targets` offers it. `undefined` while the list loads or once the chosen thing has left it (removed, hidden,
- * no longer theirs to share): no link and no preview until they choose again, never the whole place in its stead.
- */
-function linkTarget(chosen: ThingId | undefined, targets: readonly ThingListRow[] | undefined): LinkTarget | undefined {
-	if (chosen === undefined) return PLACE;
-	return targets?.some((row) => row.thing === chosen) === true ? { kind: "thing", thing: chosen } : undefined;
-}
-
-const PLACE: LinkTarget = { kind: "place" };
-
-/**
- * The link's target: this place, or one of `targets` (`undefined` while they load). A chosen thing the list doesn't
- * offer (yet, or any more) is named by no raw id: "Loading…", or "Not available any more" with a line asking to choose
- * again.
- */
-function TargetField({
-	targets,
-	chosen,
-	onTarget,
-}: {
-	readonly targets: readonly ThingListRow[] | undefined;
-	readonly chosen: ThingId | undefined;
-	readonly onTarget: (target: ThingId | undefined) => void;
-}) {
-	const { t } = useMessages(page);
-	const names = useNames();
-	const popup = usePopup();
-	const offered = (targets ?? []).map((row) => ({
-		value: row.thing as string,
-		label: names.thing(row.kind, row.name),
-		disabled: false,
-	}));
-	const missing = chosen !== undefined && !offered.some((item) => item.value === chosen);
-	const items = [
-		{ value: "", label: t("inviteThisPlace"), disabled: false },
-		...offered,
-		...(missing
-			? [
-					{
-						value: chosen as string,
-						label: t(targets === undefined ? "inviteTargetLoading" : "inviteTargetGone"),
-						disabled: true,
-					},
-				]
-			: []),
-	];
-	return (
-		<Stack gap="xSmall">
-			<Dropdown.Root
-				{...popup}
-				items={items}
-				onValueChange={(value: string | null) => {
-					// Only this place or a thing the list offers is chosen; the missing one's item stays where it was.
-					if (value === "") onTarget(undefined);
-					else {
-						const row = targets?.find((each) => each.thing === value);
-						if (row !== undefined) onTarget(row.thing);
-					}
-				}}
-				value={chosen ?? ""}
-			>
-				<Dropdown.Label>{t("inviteTarget")}</Dropdown.Label>
-				<Dropdown.Trigger data-things-invite-target="">
-					<Dropdown.Value />
-					<Dropdown.Icon />
-				</Dropdown.Trigger>
-				<Dropdown.Portal>
-					<Dropdown.Positioner>
-						<Dropdown.Popup>
-							<Dropdown.List>
-								{items.map((item) => (
-									<Dropdown.Item
-										data-things-invite-target-item={item.value}
-										disabled={item.disabled}
-										key={item.value}
-										value={item.value}
-									>
-										<Dropdown.ItemText>{item.label}</Dropdown.ItemText>
-									</Dropdown.Item>
-								))}
-							</Dropdown.List>
-						</Dropdown.Popup>
-					</Dropdown.Positioner>
-				</Dropdown.Portal>
-			</Dropdown.Root>
-			{missing && targets !== undefined ? (
-				<Text className={styles.hint} data-things-invite-target-gone={chosen}>
-					{t("inviteTargetAgain")}
-				</Text>
-			) : null}
-		</Stack>
-	);
-}
-
-/** One use, a number of uses, or unlimited. */
-function UsesField({ uses, onUses }: { readonly uses: Uses; readonly onUses: (uses: Uses) => void }) {
-	const { t } = useMessages(page);
-	const segment = useNarrowViewport() ? styles.touch : undefined;
-	return (
-		<Stack gap="xSmall">
-			<Text>{t("inviteUses")}</Text>
-			<SegmentedControl.Root onValueChange={(value) => onUses(usesChoice(value[0]))} value={[uses.kind]}>
-				<SegmentedControl.Item className={segment} data-things-invite-uses="one" value="one">
-					{t("usesOne")}
-				</SegmentedControl.Item>
-				<SegmentedControl.Item className={segment} data-things-invite-uses="count" value="count">
-					{t("usesNumber")}
-				</SegmentedControl.Item>
-				<SegmentedControl.Item className={segment} data-things-invite-uses="unlimited" value="unlimited">
-					{t("usesUnlimited")}
-				</SegmentedControl.Item>
-			</SegmentedControl.Root>
-			{uses.kind === "count" ? (
-				<Field.Root>
-					<Field.Label>{t("usesCount")}</Field.Label>
-					<Input
-						data-things-invite-count=""
-						inputMode="numeric"
-						onValueChange={(text: string) => onUses({ kind: "count", text })}
-						value={uses.text}
-					/>
-				</Field.Root>
-			) : null}
-		</Stack>
-	);
-}
-
-/** The uses a segment picked stands for (a number starts empty: Make waits for one typed). */
-function usesChoice(value: unknown): Uses {
-	if (value === "count") return { kind: "count", text: "" };
-	return value === "unlimited" ? { kind: "unlimited" } : { kind: "one" };
-}
-
-/** How long the link is valid: an hour to 90 days. */
-function ValidField({ valid, onValid }: { readonly valid: string; readonly onValid: (valid: string) => void }) {
-	const { t } = useMessages(page);
-	const popup = usePopup();
-	const label = (key: string) => (key === "hour" ? t("hour") : t("days", Number(key)));
-	return (
-		<Dropdown.Root
-			{...popup}
-			items={VALID.map(({ key }) => ({ value: key, label: label(key) }))}
-			onValueChange={(value: string | null) => onValid(value ?? SEVEN_DAYS)}
-			value={valid}
-		>
-			<Dropdown.Label>{t("expiresIn")}</Dropdown.Label>
-			<Dropdown.Trigger data-things-invite-valid="">
-				<Dropdown.Value />
-				<Dropdown.Icon />
-			</Dropdown.Trigger>
-			<Dropdown.Portal>
-				<Dropdown.Positioner>
-					<Dropdown.Popup>
-						<Dropdown.List>
-							{VALID.map(({ key }) => (
-								<Dropdown.Item data-things-invite-valid-item={key} key={key} value={key}>
-									<Dropdown.ItemText>{label(key)}</Dropdown.ItemText>
-								</Dropdown.Item>
-							))}
-						</Dropdown.List>
-					</Dropdown.Popup>
-				</Dropdown.Positioner>
-			</Dropdown.Portal>
-		</Dropdown.Root>
-	);
-}
-
-/**
- * What a newcomer coming in by the link would get here, in words per thing: the World's answer
- * (`Workspace.invitePreview`, the link's rung and the group's rows by the same rules as their answers), asked again as
- * the rung, the target or the group changes (none while the target is undecided: loading, or the chosen thing gone);
- * then, for a session, the machines its own agents work on, apart from what the newcomer may use.
- */
-function Preview({
+function SessionMachines({
 	workspace,
 	share,
-	role,
-	target,
-	group,
 }: {
 	readonly workspace: WorkspaceId;
 	readonly share: ShareTicks | undefined;
-	readonly role: Rung;
-	readonly target: LinkTarget | undefined;
-	readonly group: GroupId | undefined;
 }) {
-	const { t } = useMessages(page);
-	const text = useMessageText();
-	const names = useNames();
-	const kinds = useWatch(useHeld(ThingKindsView, {})?.kinds);
 	const listed = useThings(workspace);
+	const agents = useHeld(
+		InviteAgents,
+		share === undefined ? undefined : { workspace, agentsOn: MachineV1.name },
+		AGENTS,
+	);
 	const rows = listed.kind === "ready" ? listed.rows : undefined;
-	const previewed = usePreviewed(share, role, target, group);
-	const lines = useMemo(
-		() =>
-			kinds === undefined || rows === undefined || previewed.kind !== "ready"
-				? undefined
-				: [...previewLines(rows, kinds, previewed.things)].sort((a, b) => compareNames(a.row, b.row)),
-		[kinds, rows, previewed],
-	);
+	const working = agents.kind === "ready" ? agents.held.data.agents.rows : undefined;
 	return (
-		<Stack data-things-invite-preview="" gap="xSmall">
-			<Text>{t("previewTitle")}</Text>
-			{previewed.kind === "failed" ? <ActionError failure={previewed.error} /> : null}
-			{lines !== undefined && lines.length === 0 ? <Text className={styles.hint}>{t("previewNothing")}</Text> : null}
-			{lines === undefined ? null : (
-				<ul className={styles.rows} data-things-invite-preview-ready="">
-					{lines.map(({ row, ticks }) => (
-						<li className={styles.row} data-things-invite-preview-line={row.thing} key={row.thing}>
-							{t(
-								"previewLine",
-								names.thing(row.kind, row.name),
-								ticks.map((tick) => text(tick.label)).join(", "),
-							)}
-						</li>
-					))}
-				</ul>
-			)}
-			{rows === undefined || previewed.kind !== "ready" ? null : (
-				<AgentMachines agents={previewed.agents} rows={rows} />
-			)}
-		</Stack>
+		<div data-things-invite-machines="">
+			<HoldError hold={agents} />
+			<HoldError hold={listed} />
+			{rows === undefined || working === undefined ? null : <AgentMachines agents={working} rows={rows} />}
+		</div>
 	);
 }
 
-/** The World's preview of a link (see `Preview`), asked again as its settings change. */
-type Previewed =
-	| { readonly kind: "loading" }
-	| { readonly kind: "failed"; readonly error: unknown }
-	| {
-			readonly kind: "ready";
-			readonly things: readonly { readonly thing: ThingId; readonly ticks: readonly string[] }[];
-			readonly agents: readonly ThingId[];
-	  };
+/** What the agents' machines' hold reads. */
+const AGENTS = ["agents"] as const;
 
 /**
- * Asks `share.invitePreview` for the link as it stands, again when it changes; the latest answer only. The agents'
- * machines are the same whatever the link: asked until an answer brings them, then kept.
- */
-function usePreviewed(
-	share: ShareTicks | undefined,
-	role: Rung,
-	target: LinkTarget | undefined,
-	group: GroupId | undefined,
-): Previewed {
-	const [previewed, setPreviewed] = useState<Previewed>(LOADING);
-	const agents = useRef<readonly ThingId[] | undefined>(undefined);
-	// The target by value (a thing's is a new object each render): undecided, this place, or the thing.
-	const undecided = target === undefined;
-	const thing = target?.kind === "thing" ? target.thing : undefined;
-	useEffect(() => {
-		setPreviewed(LOADING);
-		if (share === undefined || undecided) return;
-		const abort = new AbortController();
-		const context = withAbortSignal(abort.signal, BACKGROUND_CONTEXT);
-		const args = {
-			role,
-			...(thing === undefined ? {} : { target: { thing } }),
-			...(group === undefined ? {} : { group }),
-			// A session's agents' machines, shown apart.
-			...(agents.current === undefined ? { agentsOn: MachineV1.name } : {}),
-		};
-		share.invitePreview(args, context).then(
-			(answer) => {
-				if (abort.signal.aborted) return;
-				agents.current ??= answer.agents;
-				setPreviewed({ kind: "ready", things: answer.things, agents: agents.current });
-			},
-			(error: unknown) => {
-				if (!abort.signal.aborted) setPreviewed({ kind: "failed", error });
-			},
-		);
-		return () => abort.abort();
-	}, [share, role, undecided, thing, group]);
-	return previewed;
-}
-
-const LOADING: Previewed = { kind: "loading" };
-
-/**
- * For a session, the machines its own agents work on now (the World's answer, `previewed.agents`, the things
+ * For a session, the machines its own agents work on now (the World's answer, `InviteAgents`, the things
  * implementing `MachineV1` they have a tick on): what the newcomer reaches through the agent when they may send to it,
  * shown apart from their own use; nothing where no agent has a machine (outside a session no agents' rows exist).
  */
@@ -501,59 +497,19 @@ function AgentMachines({
 	agents,
 }: {
 	readonly rows: readonly ThingListRow[];
-	readonly agents: readonly ThingId[];
+	readonly agents: readonly AgentsThing[];
 }) {
 	const { t } = useMessages(page);
 	const names = useNames();
-	const working = new Set(agents);
+	const working = new Set(agents.map(({ thing }) => thing));
 	const machines = rows
 		.filter((row) => working.has(row.thing))
 		.map((row) => names.thing(row.kind, row.name))
 		.sort((a, b) => a.localeCompare(b));
 	if (machines.length === 0) return null;
 	return (
-		<Text className={styles.hint} data-things-invite-agent-machines="">
+		<RowNote data={{ "data-things-invite-agent-machines": "" }}>
 			{t("previewAgentMachines", machines.join(", "))}
-		</Text>
-	);
-}
-
-/** The optional group: the groups an invite from here may join, searched (the picker's `inviteGroup`); one, or none. */
-function GroupField({
-	workspace,
-	group,
-	onGroup,
-}: {
-	readonly workspace: WorkspaceId;
-	readonly group: { readonly group: GroupId; readonly label: string } | undefined;
-	readonly onGroup: (group: { readonly group: GroupId; readonly label: string } | undefined) => void;
-}) {
-	const { t } = useMessages(page);
-	const narrow = useNarrowViewport();
-	return (
-		<Stack data-things-invite-group="" gap="xSmall">
-			<PartyPicker
-				label={t("inviteGroup")}
-				onPick={({ party, name }) => {
-					// The inviteGroup list offers groups only.
-					if (party.kind === "group") onGroup({ group: party.group, label: name });
-				}}
-				purpose="inviteGroup"
-				workspace={workspace}
-			/>
-			{group === undefined ? null : (
-				<Stack align="center" direction="row" gap="small">
-					<Text data-things-invite-group-chosen={group.group}>{group.label}</Text>
-					<Button
-						className={narrow ? styles.touch : undefined}
-						density={narrow ? undefined : "compact"}
-						hierarchy="tertiary"
-						onClick={() => onGroup(undefined)}
-					>
-						{t("noGroup")}
-					</Button>
-				</Stack>
-			)}
-		</Stack>
+		</RowNote>
 	);
 }

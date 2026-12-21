@@ -1,11 +1,6 @@
-// The sessions plugin's line in a move's dialog (target §8, "Moving a workspace"; `moveOption`): a session moved to
-// another place works in that place's folder, the location its nearest session defaults there name, when it (its
-// default, or its main conversation) works elsewhere now. Offered only where the mover may make that choice: Configure
-// on the session's agent thing, and the machine usable there to the mover and to the agents (the machine rule, as
-// `Machines` answers it at the destination); on at first. Its step after the move moves the session's default (new
-// top-level conversations) and its main conversation (with the subagents that follow it), each checked by the agent
-// thing as any move. Data only: the page registry's option, read without rendering (`useMoveDrop` asks it before it
-// decides).
+// The sessions plugin's line in a move's dialog (target §8): the moved session works in its new place's default folder.
+// None where the new place's default is a scratch folder (made only for a new session). Offered only where the mover may make that choice (Configure, and the machine rule at the destination); each move it
+// makes is checked by the agent thing as any move. Data only: the move's dialog reads it without rendering.
 
 import {
 	type Context,
@@ -13,17 +8,17 @@ import {
 	forbidden,
 	type Host,
 	type KindName,
-	type Location,
-	MAIN_CONVERSATION,
-	Machines,
 	type P4Principal,
 	type ParamsOf,
 	type Reference,
 	type ThingId,
 	ThingsList,
+	until,
 	type WorkspaceId,
 	withTicks,
 } from "@earendil-works/p4/v1";
+import { Machines } from "@earendil-works/p4/v1/environments";
+import type { Location } from "@earendil-works/p4/v1/harness";
 import type { MoveOfferArgs, MoveOption } from "@earendil-works/p4/v1/web";
 import { AgentKind, SessionDefaultsKind, SessionWorkspace } from "./contract.ts";
 import { messages } from "./messages.ts";
@@ -32,10 +27,13 @@ import { messages } from "./messages.ts";
 export const followFolder: MoveOption = {
 	kinds: [SessionWorkspace.name],
 	offer: async ({ workspace, to, host }: MoveOfferArgs, context: Context) => {
-		const defaults = await nearest(host, to, SessionDefaultsKind.name, context);
-		const agent = await nearest(host, workspace, AgentKind.name, context);
+		// Independent lookups, side by side: one round trip, not two in a row.
+		const [defaults, agent] = await Promise.all([
+			nearest(host, to, SessionDefaultsKind.name, context),
+			nearest(host, workspace, AgentKind.name, context),
+		]);
 		if (defaults === undefined || agent === undefined) return undefined;
-		const location = await held(
+		const choice = await held(
 			host,
 			SessionDefaultsKind.contract,
 			{ workspace: to, thing: defaults },
@@ -43,7 +41,10 @@ export const followFolder: MoveOption = {
 			(ref) => withTicks(ref, "read")?.defaults.value.location ?? null,
 			context,
 		);
-		if (location === null) return undefined;
+		// A scratch folder (`null`: the first choice, one on This device) is made only for a new session: a moved one
+		// keeps its folder.
+		if (choice === null || choice.kind === "scratch") return undefined;
+		const { location } = choice;
 		// Where the session's default and its main conversation work now (the main one's own location, else the default:
 		// a cleared one follows it), both what the step moves; nothing without Configure on them.
 		const now = await held(
@@ -55,7 +56,9 @@ export const followFolder: MoveOption = {
 				const own = ref.location.value;
 				// A's own choices are sent only while followed: one look, then let go.
 				const listed = await ref.settings.watch(context);
-				const main = listed.value.rows.find(({ conversation }) => conversation === MAIN_CONVERSATION);
+				// A's answer of its main conversation (it has one once its row is read).
+				const key = await until(ref.main, (value) => value !== null, context);
+				const main = listed.value.rows.find(({ conversation }) => conversation === key);
 				await listed.stop();
 				return [own, main?.location ?? own];
 			},
@@ -66,10 +69,15 @@ export const followFolder: MoveOption = {
 			host,
 			Machines,
 			{ workspace: to },
-			(ref) => ref.machines.value.find(({ machine }) => machine === location.machine),
+			async (ref) => {
+				// A list: followed for one look, then let go.
+				const watch = await ref.machines.watch(context);
+				await watch.stop();
+				return watch.value.rows.find(({ machine }) => machine === location.machine);
+			},
 			context,
 		);
-		if (machine === undefined || !machine.usable || !machine.agentsWork) return undefined;
+		if (machine === undefined || machine.access !== "use" || !machine.agentsWork) return undefined;
 		return {
 			label: messages.message("followFolder", machine.name, location.folder),
 			byDefault: true,
@@ -85,8 +93,10 @@ export const followFolder: MoveOption = {
 								message: messages.message("mayNotConfigure"),
 							});
 						}
-						await configured.moveLocation({ location }, ctx);
-						await configured.moveLocation({ conversation: MAIN_CONVERSATION, location }, ctx);
+						// A's answer of its main conversation (it has one once its row is read).
+						const main = (await until(configured.main, (key) => key !== null, ctx))!;
+						// The main conversation's move moves the session's default too (the store's rule).
+						await configured.moveLocation({ conversation: main, location }, ctx);
 					},
 					ctx,
 				),

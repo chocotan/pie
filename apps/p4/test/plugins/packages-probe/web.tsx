@@ -1,25 +1,26 @@
 // The packages probe (`test/host-packages.test.ts`, `test/check-value.test.ts`): a web facet with no packages of its
-// own that imports every host package the page shares beside React and Elanor (React DOM, Marked, the eight Base UI
-// parts) and the icons `/v1/web` offers for Max roam, and renders each; it builds only while each is a host package and
-// loads only while the page hands each out. What one shared instance makes possible is shown on the page: React DOM's
-// `createPortal` is `/v1/web`'s, Base UI's collapsible parts are Elanor's (its trigger and panel open inside Elanor's
-// root), and `checkValue` of `/v1` answers on the page. Test code: plain elements where Elanor's would add nothing.
+// own that imports every host package the page shares beside React and Elanor (React DOM, Marked, Elanor's Markdown, the
+// Base UI parts) and the icons from `/v1/web`, and renders each; it builds only while each is a host
+// package and loads only while the page hands each out. What one shared instance makes possible is shown on the page:
+// React DOM's `createPortal` is `/v1/web`'s, Base UI's collapsible parts are Elanor's (its trigger and panel open
+// inside Elanor's root), Elanor's Markdown parses and renders with the page's Elanor, and `checkValue` of `/v1` answers
+// on the page. Test code: plain elements where Elanor's would add nothing.
 
 import { Accordion } from "@base-ui/react/accordion";
+import { Autocomplete } from "@base-ui/react/autocomplete";
 import { Button } from "@base-ui/react/button";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { ContextMenu } from "@base-ui/react/context-menu";
-import { mergeProps } from "@base-ui/react/merge-props";
 import { Popover } from "@base-ui/react/popover";
 import { Tooltip } from "@base-ui/react/tooltip";
-import { useRender } from "@base-ui/react/use-render";
-import { Collapsible as ElanorCollapsible } from "@earendil-works/elanor-react";
+import { parse } from "@earendil-works/elanor-markdown/core";
+import { Markdown } from "@earendil-works/elanor-markdown/react";
+import { Collapsible as ElanorCollapsible, mergeProps, useRender } from "@earendil-works/elanor-react";
 import { checkValue, defineFacet, int, obj } from "@earendil-works/p4/v1";
 import {
 	ArrowDownwardIcon,
 	ArrowUpwardIcon,
 	AutoAwesomeIcon,
-	AutorenewIcon,
 	ChatBubbleIcon,
 	CloseSmallIcon,
 	CompressIcon,
@@ -29,7 +30,6 @@ import {
 	ForumIcon,
 	LanIcon,
 	MoveUpIcon,
-	PageRoot,
 	ReplyIcon,
 	RestartAltIcon,
 	ShapesIcon,
@@ -38,9 +38,11 @@ import {
 	UploadFileIcon,
 	createPortal as webPortal,
 } from "@earendil-works/p4/v1/web";
+import { PageRoot } from "@earendil-works/p4/v1/web/kit";
 import { lexer } from "marked";
 import type { ReactElement } from "react";
 import { createPortal } from "react-dom";
+import { createRoot } from "react-dom/client";
 
 export default defineFacet((_host, self) => {
 	self.contribute(PageRoot, PackagesProbe);
@@ -51,7 +53,6 @@ const ICONS = {
 	ArrowDownwardIcon,
 	ArrowUpwardIcon,
 	AutoAwesomeIcon,
-	AutorenewIcon,
 	ChatBubbleIcon,
 	CloseSmallIcon,
 	CompressIcon,
@@ -77,7 +78,12 @@ function PackagesProbe() {
 	return (
 		<main data-packages-probe>
 			<p data-react-dom={String(createPortal === webPortal)} />
+			<p data-react-dom-client={typeof createRoot} />
 			<p data-marked={lexer("# Title")[0]?.type} />
+			<p data-markdown-core={parse("# Title")[0]?.type} />
+			<div data-markdown-react>
+				<Markdown text="**bold**" />
+			</div>
 			<p data-shared-collapsible={String(Collapsible.Root === ElanorCollapsible.Root)} />
 			<ElanorCollapsible.Root>
 				<Collapsible.Trigger data-collapsible-trigger>more</Collapsible.Trigger>
@@ -91,6 +97,9 @@ function PackagesProbe() {
 					<Accordion.Panel data-accordion-panel>first</Accordion.Panel>
 				</Accordion.Item>
 			</Accordion.Root>
+			<Autocomplete.Root>
+				<Autocomplete.Input aria-label="Search" data-autocomplete />
+			</Autocomplete.Root>
 			<Button data-button>press</Button>
 			<Popover.Root>
 				<Popover.Trigger data-popover-trigger>pop</Popover.Trigger>
@@ -120,7 +129,7 @@ function PackagesProbe() {
 	);
 }
 
-/** An element through Base UI's `useRender`, its props merged with `mergeProps`. */
+/** An element through Elanor's `useRender`, its props merged with its `mergeProps` (Base UI's, re-exported). */
 function Rendered({ render }: { readonly render: ReactElement }) {
 	return useRender({ render, props: mergeProps({ "data-rendered": "a" }, { title: "merged" }) });
 }

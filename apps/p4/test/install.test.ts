@@ -19,25 +19,39 @@ function node(args: readonly string[]): Promise<{ code: number; stdout: string; 
 describe("p4's files", () => {
 	const root = join("/", "x", "p4");
 	const dist = join(root, "dist");
-	// D210: only a release is installed (its plugins root marked so, no base recorded); a checkout passes nothing.
+	// Only a release is installed (its plugins root marked so, no base recorded); a checkout passes nothing.
 	it("are found from a checkout's `src/`, the command's bundle and the API compiled into `dist/src/`; only a release is installed", () => {
 		const source = filesOf(join(root, "src", "install.ts"));
 		assert.deepEqual(
-			[source.root, source.installed, source.plugins, source.worker.entry],
-			[root, false, join(root, "plugins"), join(root, "src", "worker.ts")],
+			[source.root, source.checkout === undefined, source.plugins, source.worker.entry, source.web],
+			[root, false, join(root, "plugins"), join(root, "src", "worker.ts"), join(root, "src", "web", "page.tsx")],
 		);
 		assert.equal(source.command.at(-1), join(root, "src", "bin.ts"));
+		// What a restart checks first: the command's, the workers' and the supervisor's entries.
+		assert.deepEqual(
+			[source.checkout?.server.entry, source.checkout?.worker.entry, source.checkout?.supervisor.entry],
+			[join(root, "src", "bin.ts"), join(root, "src", "worker.ts"), join(root, "src", "supervisor.ts")],
+		);
 		// `/v1/testing`'s `testServer` imports the module compiled into `dist/src/`: its workers are the bundle's too.
 		for (const file of [join(dist, "main.js"), join(dist, "src", "install.js")]) {
 			const built = filesOf(file);
 			assert.deepEqual(
-				[built.root, built.installed, built.plugins, built.worker.entry, built.command, built.supervisor],
+				[
+					built.root,
+					built.checkout === undefined,
+					built.plugins,
+					built.worker.entry,
+					built.web,
+					built.command,
+					built.supervisor,
+				],
 				[
 					root,
 					true,
 					join(root, "plugins"),
 					join(dist, "worker.js"),
-					[join(dist, "p4.js")],
+					join(dist, "src", "web", "page.js"),
+					[join(dist, "pi-roam.js")],
 					[join(dist, "supervisor.js")],
 				],
 				file,

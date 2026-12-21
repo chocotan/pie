@@ -1,13 +1,13 @@
-// How the harness installs a tool, a kind part's or an always-installed extension's (target §6, decision 149): behind
-// code mode unless it says `direct` (Durable's `deferred` and `callers: ["tools"]`: not in the model's tool list, nor
-// declared in the `codemode` section, callable from scripts), and with `scope: "main"` refused in a subagent's
-// conversation, whoever calls it (the model, or a script there: a nested call runs in its caller's conversation). The
-// harness owns `deferred` and `callers` for every tool, so a direct tool given either (one made without `defineTool`)
-// loses it and is offered to the model. The rest stays as it was given (`replay`, `structuredOutputSchema`,
-// `parameters`, `cancel`).
+// How the harness installs a tool, a kind part's or an always-installed extension's (target §6).
+// Behind code mode (Durable's `deferred` and `callers: ["tools"]`) unless it says `direct`.
+// A `scope: "main"` tool is refused in a subagent's conversation whoever calls it: a script's nested call runs in its
+// caller's conversation. The harness owns `deferred` for every tool, and `callers` for a tool behind code mode; a direct
+// tool keeps its own `callers` (`["model"]`: the model alone calls it, never a script, as `handoff`), and loses a
+// `deferred` it was given (one made without `defineTool`): it is offered to the model.
 
 import { forbidden } from "@earendil-works/p4/v1";
-import type { Extension } from "@earendil-works/p4/v1/worker";
+import { type Extension, withRequestInvocation } from "@earendil-works/p4/v1/worker";
+import { topLevel } from "./contract.worker.ts";
 
 /** A tool as Durable's registry takes it. */
 type Installed = NonNullable<Extension["tools"]>[number];
@@ -18,10 +18,25 @@ type Installed = NonNullable<Extension["tools"]>[number];
  */
 type Given = Installed & { readonly direct?: true; readonly scope?: "main" };
 
+/**
+ * Whether installed `tool` is the main conversation's only (`scope: "main"`): the harness installs the field with it
+ * (`installedTool` keeps every field it was given). A subagent's allowlist never grants one, and a main agent never
+ * offers a namespace of such tools alone.
+ */
+export function mainOnlyTool(tool: Installed): boolean {
+	// Cast: Durable's registration type names no `scope`, which the harness installs with the tool (`installedTool`).
+	return (tool as Given).scope === "main";
+}
+
 /** `tool` as the harness installs it. */
 export function installedTool(tool: Given): Installed {
-	const { deferred: _deferred, callers: _callers, ...given } = tool.scope === "main" ? mainOnly(tool) : tool;
-	return tool.direct === true ? given : { ...given, deferred: true, callers: ["tools"] };
+	const { deferred: _deferred, callers, ...given } = tool.scope === "main" ? mainOnly(tool) : tool;
+	const bound: Installed = {
+		...given,
+		execute: (args, api, context) => given.execute(args, api, withRequestInvocation(api, context)),
+	};
+	if (tool.direct !== true) return { ...bound, deferred: true, callers: ["tools"] };
+	return callers === undefined ? bound : { ...bound, callers };
 }
 
 /** `tool`, refusing a call in a conversation a task owns (a subagent's). */
@@ -29,10 +44,7 @@ function mainOnly(tool: Given): Installed {
 	return {
 		...tool,
 		execute: async (args, api, context) => {
-			// Only the conversation's record says whether a task owns it: a session has several top-level conversations,
-			// so its id (`MAIN_CONVERSATION` among them) can't tell. The commit writes nothing and never reaches storage.
-			const record = await api.commit((tx) => tx.conversation(api.conversationId), context);
-			if (record?.owner !== undefined) {
+			if (!(await topLevel(api, context))) {
 				throw forbidden(`harness: ${tool.name} is for the session's top-level conversations, not a subagent's`);
 			}
 			return tool.execute(args, api, context);

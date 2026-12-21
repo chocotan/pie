@@ -3,7 +3,7 @@
 // edit and bash directly, writes a file, edits it, reads it and runs a command on it, and the files change on disk; a
 // script calls `tools.read` and gets its value; `read` of a 3000x2000 PNG answers it fitted (the worker's image
 // processor); Bash switched off (the thing's `disabled`), the next request offers no `bash` and the others stay, and on
-// again it comes back; no coding tools held, none is offered; a nearer coding tools thing (a session's own, only Read
+// again it comes back; no coding tools held, none is offered (code mode stays: Pi's code mode thing is held throughout); a nearer coding tools thing (a session's own, only Read
 // on) replaces Pi's whole, and Pi's come back without it. The held things are the fixture's, as the sessions
 // plugin's holding publishes them, their references stand-ins with a live state, Use granted and a `disabled` the test
 // sets.
@@ -15,27 +15,18 @@ import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { deflateSync } from "node:zlib";
 import {
-	type CodingToolsId,
 	BACKGROUND_CONTEXT as context,
 	contribute,
 	defineFacet,
 	type JsonObject,
-	MachineV1,
-	ThisDevice,
 	type Writable,
 } from "@earendil-works/p4/v1";
-import { ids } from "@earendil-works/p4/v1/testing";
-import {
-	fauxAssistantMessage,
-	fauxText,
-	fauxToolCall,
-	type HeldThing,
-	interfaceSlot,
-	type OpenHarness,
-	ROOT_CONVERSATION_ID,
-} from "@earendil-works/p4/v1/worker";
-import { eventually } from "../../../test/until.ts";
-import environmentsWorker from "../../environments/worker.ts";
+import { MachineV1, ThisDevice } from "@earendil-works/p4/v1/environments";
+import { CodemodeKind, DEFAULT_MAX_OUTPUT_TOKENS } from "@earendil-works/p4/v1/harness";
+import { builtInPlugin, ids, pluginFacet } from "@earendil-works/p4/v1/testing";
+import { fauxAssistantMessage, fauxText, fauxToolCall, ROOT_CONVERSATION_ID } from "@earendil-works/p4/v1/worker";
+import type { OpenHarness } from "@earendil-works/p4/v1/worker/harness";
+import { type HeldThing, interfaceSlot } from "@earendil-works/p4/v1/worker/harness";
 import {
 	FAUX,
 	type HarnessWorld,
@@ -45,8 +36,15 @@ import {
 	PROVIDER,
 	SENDER,
 	SETTINGS,
-} from "../../harness/test/world.ts";
-import { type CodingTool, CodingToolsKind } from "../contract.ts";
+} from "../../../test/harness-world.ts";
+import { eventually } from "../../../test/until.ts";
+import {
+	type CodingTool,
+	type CodingToolsId,
+	CodingToolsKind,
+	DEFAULT_MAX_BYTES,
+	DEFAULT_MAX_LINES,
+} from "../contract.ts";
 import toolsWorker from "../worker.ts";
 
 /** This device's thing in the fixture. */
@@ -63,11 +61,11 @@ const DEVICE_HELD = {
 	granted: new Set(["work"]),
 } as unknown as HeldThing;
 
-/** The machine part's slot: where the sessions plugin's holding lists the machines for the environments plugin's part. */
-const MACHINES_SLOT = interfaceSlot(MachineV1.name, "p4.environments");
+/** The machine part's slot: the holding's machines for the environments plugin's part, named as a Pi names it. */
+const MACHINES_SLOT = interfaceSlot(MachineV1.name, "environments");
 
 /** What the agents' Use grants on a coding tools thing: Use, the Read it gives, and the switches. */
-const USE = new Set(["use", "read", "disabled"]);
+const USE = new Set(["use", "read", "disabled", "maxLines", "maxBytes"]);
 
 /**
  * Coding tools thing `thing` as the holding gives it, Use granted, its switches `disabled`: its stand-in reference is
@@ -80,9 +78,34 @@ const toolsHeld = (thing: CodingToolsId, disabled: Writable<readonly CodingTool[
 		depth: 1,
 		kind: CodingToolsKind.name,
 		implements: "",
-		ref: { name: { value: thing }, state: { value: { kind: "live" } }, granted: USE, disabled },
+		ref: {
+			name: { value: thing },
+			state: { value: { kind: "live" } },
+			granted: USE,
+			disabled,
+			maxLines: { value: DEFAULT_MAX_LINES },
+			maxBytes: { value: DEFAULT_MAX_BYTES },
+		},
 		granted: USE,
 	}) as unknown as HeldThing;
+
+/** Pi's code mode as the holding gives it, on with Durable's budget, Use granted: scripts can call the tools. */
+const CODEMODE_HELD = {
+	thing: ids.thing("codemode-pi", CodemodeKind),
+	workspace: ids.workspace("w1"),
+	depth: 1,
+	kind: CodemodeKind.name,
+	implements: "",
+	ref: {
+		name: { value: "Code mode" },
+		state: { value: { kind: "live" } },
+		granted: new Set(["use", "read", "enabled", "maxOutputTokens"]),
+		enabled: { value: true },
+		maxOutputTokens: { value: DEFAULT_MAX_OUTPUT_TOKENS },
+		disabled: { value: [], watch: async () => ({ value: [], start: () => {}, stop: async () => ({}) }) },
+	},
+	granted: new Set(["use", "read", "enabled", "maxOutputTokens"]),
+} as unknown as HeldThing;
 
 /** Switches the test sets: writables of a host-lifetime object of the world's worker, made at its load. */
 const switches: Writable<readonly CodingTool[]>[] = [];
@@ -103,6 +126,7 @@ function holdTools(world: HarnessWorld, tools: readonly HeldThing[]): void {
 			[ThisDevice.name]: [DEVICE_HELD],
 			[MACHINES_SLOT]: [DEVICE_HELD],
 			[CodingToolsKind.name]: tools,
+			[CodemodeKind.name]: [CODEMODE_HELD],
 		}),
 	);
 }
@@ -126,8 +150,8 @@ async function codingWorld(): Promise<{ world: HarnessWorld; harness: OpenHarnes
 	world = await harnessWorld(context, {
 		settings: { ...SETTINGS, location: { machine: DEVICE, folder: ids.folder(folder) } },
 		facets: [
-			{ name: "p4.environments", facet: environmentsWorker },
-			{ name: "p4.tools", facet: toolsWorker },
+			await pluginFacet(builtInPlugin("environments"), "worker", context),
+			{ name: "pi.tools", facet: toolsWorker },
 			{ name: "test.switches", facet: switchesFacet },
 		],
 	});

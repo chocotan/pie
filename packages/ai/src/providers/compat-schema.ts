@@ -193,21 +193,6 @@ function optionalPromptCacheKeyMode(options?: Annotations<"auto" | "enabled" | "
 	return opt(union([stringLiteral("auto"), stringLiteral("enabled"), stringLiteral("disabled")], options));
 }
 
-const TEMPERATURE_DESCRIPTION =
-	"Whether the model accepts the temperature request field. When false, temperature is omitted.";
-
-function supportsTemperatureProperty(catalogNote?: string) {
-	const description = catalogNote ? `${TEMPERATURE_DESCRIPTION} ${catalogNote}` : TEMPERATURE_DESCRIPTION;
-	return optionalCompatBoolean({ description, default: true });
-}
-
-// OpenAI GPT-5.1+ and GPT-6 models accept temperature only with reasoning effort none.
-function openAiSupportsTemperature(description: string) {
-	return opt(union([bool(), stringLiteral("effort-none")], { description, default: true }));
-}
-
-const OPENAI_TEMPERATURE_DESCRIPTION = `${TEMPERATURE_DESCRIPTION} "effort-none" sends it only when the request's reasoning effort is none, as OpenAI GPT-5.1+ and GPT-6 models require, and not when the request sends no effort. The generated catalog sets "effort-none" for OpenAI GPT-5.1+ and GPT-6 models, and false for the first GPT-5 models and o-series models.`;
-
 const OpenAICompletionsCompatProperties = {
 	supportsStore: opt(
 		bool({
@@ -374,7 +359,6 @@ const OpenAICompletionsCompatProperties = {
 		description:
 			'Whether the provider supports long prompt cache retention (prompt_cache_retention: "24h" or Anthropic-style cache_control.ttl: "1h", depending on format). Default: auto-detected from provider and URL.',
 	}),
-	supportsTemperature: openAiSupportsTemperature(OPENAI_TEMPERATURE_DESCRIPTION),
 	vllmPriority: opt(
 		num({
 			description:
@@ -452,9 +436,6 @@ const OpenAIResponsesCompatProperties = {
 			default: true,
 		}),
 	),
-	supportsTemperature: openAiSupportsTemperature(
-		`${OPENAI_TEMPERATURE_DESCRIPTION} Ignored by openai-codex-responses, which never sends temperature because the ChatGPT Codex backend rejects it.`,
-	),
 };
 
 export const OpenAIResponsesCompatSchema = openObject(OpenAIResponsesCompatProperties, {
@@ -490,8 +471,12 @@ const AnthropicMessagesCompatProperties = {
 			default: true,
 		}),
 	),
-	supportsTemperature: supportsTemperatureProperty(
-		"The generated catalog disables it for Claude Opus 4.7+, Sonnet 5, and Haiku 5.5, and for OpenAI GPT-5+ and o-series models on Anthropic-compatible gateways.",
+	supportsTemperature: opt(
+		bool({
+			description:
+				"Whether the model accepts the Anthropic temperature request field. Claude Opus 4.7+ rejects non-default values.",
+			default: true,
+		}),
 	),
 	forceAdaptiveThinking: opt(
 		bool({
@@ -560,9 +545,6 @@ const BedrockCompatProperties = {
 			"Whether the model accepts reasoning blocks from earlier assistant messages. When false, earlier reasoning is not sent back. The generated catalog disables this for Kimi K3 models, which fail on Converse when it is sent.",
 		default: true,
 	}),
-	supportsTemperature: supportsTemperatureProperty(
-		"The generated catalog disables it for Claude Opus 4.7+, Sonnet 5, and Haiku 5.5, and for OpenAI GPT-5+ and o-series models.",
-	),
 };
 
 export const BedrockCompatSchema = openObject(BedrockCompatProperties, {
@@ -580,7 +562,6 @@ const MistralConversationsCompatProperties = {
 		description: "Whether the model supports strict (schema-constrained) function tools.",
 		default: false,
 	}),
-	supportsTemperature: supportsTemperatureProperty(),
 };
 
 export const MistralConversationsCompatSchema = openObject(MistralConversationsCompatProperties, {
@@ -591,9 +572,18 @@ export const MistralConversationsCompatSchema = openObject(MistralConversationsC
 const GoogleCompatProperties = {
 	supportsStrictMode: optionalCompatBoolean({
 		description:
-			"Whether the model enforces strict tools through Gemini's VALIDATED function-calling mode. Default: true for model IDs containing gemini-3 or a later version, such as gemini-3-pro or vendor-gemini-4-argon, false otherwise. Set true for Gemini 3+ models served under IDs without the version.",
+			"Whether the model enforces strict tools through Gemini's VALIDATED function-calling mode. The built-in catalog sets it for Gemini 3 and later. When omitted: true for model IDs containing gemini-3 or a later version, such as gemini-3-pro or vendor-gemini-4-argon, false otherwise. Set true for Gemini 3+ models served under IDs without the version, such as gemini-helium.",
 	}),
-	supportsTemperature: supportsTemperatureProperty(),
+	thinkingConfig: opt(
+		union([stringLiteral("level"), stringLiteral("budget")], {
+			description:
+				'How the model takes its thinking setting. "level" sends thinkingConfig.thinkingLevel (Gemini 3 and later, Gemma 4), "budget" sends thinkingConfig.thinkingBudget in tokens (Gemini 2.5). The built-in catalog sets it. When omitted: "level" for model IDs of Gemini 3 Pro or Flash, Gemini 4 or later, gemini-flash-latest, gemini-flash-lite-latest and Gemma 4, "budget" otherwise. Set "level" for Gemini 3+ models served under IDs without the version, such as gemini-helium.',
+		}),
+	),
+	requiresToolCallId: optionalCompatBoolean({
+		description:
+			"Whether function calls and responses must carry the tool call ID. The built-in catalog sets it for Gemini 3 and later. When omitted: true for model IDs containing gemini-3 or a later version and for claude-* and gpt-oss-* models, false otherwise. Set true for Gemini 3+ models served under IDs without the version, such as gemini-helium.",
+	}),
 };
 
 export const GoogleCompatSchema = openObject(GoogleCompatProperties, {
@@ -605,7 +595,7 @@ const SystemOneCompatProperties = {
 	imageInput: opt(
 		union([stringLiteral("assets"), stringLiteral("images"), stringLiteral("state-image-urls")], {
 			description:
-				'How the service takes classifier images. "assets" sends TypeSafe\'s assets map (PNG and JPEG) and references the images from the state, as TypeSafe and Jev on Workers AI expect. "images" sends Clef\'s images list of data URLs (PNG, JPEG, and WebP, at most four), as Clef on Workers AI expects. "state-image-urls" places image_url parts before the state, as OpenRouter expects; OpenRouter drops assets without an error. Auto-detected from the provider, baseUrl, and model ID. Classifier models read it from the provider-level compat; models and modelOverrides entries apply to chat models only.',
+				'How the service takes classifier images. "assets" sends TypeSafe\'s assets map (PNG and JPEG) and references the images from the state, as TypeSafe and Jev on Workers AI expect. "images" sends Clef\'s images list of data URLs (PNG, JPEG, and WebP; the model\'s inputLimits.images.maxPerRequest caps the count), as Clef on Workers AI expects. "state-image-urls" places image_url parts before the state, as OpenRouter expects; OpenRouter drops assets without an error. Auto-detected from the provider, baseUrl, and model ID. Classifier models read it from the provider-level compat, their models entry, and their classifierModelOverrides entry.',
 		}),
 	),
 	sendImageOptInHeader: optionalCompatBoolean({
@@ -655,9 +645,6 @@ const ProviderCompatPropertyOverrides = {
 	sendSessionAffinityHeaders: optionalCompatBoolean({
 		description: "Whether to send session-affinity data from options.sessionId. Defaults are API-specific.",
 	}),
-	supportsTemperature: openAiSupportsTemperature(
-		'Whether the model accepts the temperature request field. When false, temperature is omitted. "effort-none" sends it only when the request sends reasoning effort none on the openai-completions, openai-responses, and azure-openai-responses APIs, and acts as false on other APIs.',
-	),
 } satisfies Properties;
 
 type UnionToIntersection<Union> = (Union extends unknown ? (value: Union) => void : never) extends (

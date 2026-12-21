@@ -1,31 +1,18 @@
 // The model picker's page for its browser tests (test code): a global app with pickers in each state, on fixed rows:
 // one to choose with, captioned as a form captions it (its choice and how many changes it reported shown beside it),
-// one read-only, one read-only with no choice, one loading, one with no models, one whose value is not offered, one
-// with a value and no models at all, one whose only provider offers no model, one in the ghost look whose lists give
-// the focus back to a text field (`returnFocus`), and a sheet with a make form holding a picker (a submit is an error).
-// It is the only global app the tests load (they leave Super Admin out), so home draws it. With `localStorage`'s
-// `providers-picker.hooks` set (`{ workspace, session }`) it shows instead what the hooks answer: `useNewSessionModels`
-// of the workspace from two components, and `useSessionModels` of the session.
+// one read-only, one read-only with no choice, one loading in each look, one with no models, one whose value is not
+// offered, one with a value and no models at all, one whose only provider offers no model, one in the ghost look whose
+// lists give the focus back to a text field (`returnFocus`), and a sheet with a make form holding a picker (a submit is
+// an error). It is the only global app the tests load (they leave Home out), so home draws it. With
+// `localStorage`'s `providers-picker.hooks` set (`{ workspace, session }`) it shows instead what the hooks answer:
+// `useSessionModels` of a new session's agents in the workspace from two components, and of the session's own.
 
 import { Button, Fieldset } from "@earendil-works/elanor-react";
-import {
-	defineFacet,
-	type ModelChoice,
-	type ModelId,
-	type ProviderId,
-	type SessionId,
-	Translations,
-	type WorkspaceId,
-} from "@earendil-works/p4/v1";
-import {
-	appView,
-	FolderIcon,
-	ModelPicker,
-	SheetFrame,
-	useNewSessionModels,
-	useSessionModels,
-	useSheet,
-} from "@earendil-works/p4/v1/web";
+import { defineFacet, type SessionId, Translations, type WorkspaceId } from "@earendil-works/p4/v1";
+import type { ModelChoice } from "@earendil-works/p4/v1/harness";
+import type { ModelId, ProviderId } from "@earendil-works/p4/v1/providers";
+import { appView, FolderIcon, RowList, SheetFrame, useSheet } from "@earendil-works/p4/v1/web";
+import { ModelPicker, useSessionModels } from "@earendil-works/p4/v1/web/providers";
 import { useRef, useState } from "react";
 import { providersPickerPlugin } from "./plugin.ts";
 
@@ -42,6 +29,7 @@ const COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const ROWS = [
 	{
 		provider: providerId("a"),
+		name: "Anthropic",
 		providerName: "Anthropic",
 		models: [
 			{ model: modelId("haiku"), name: "Claude Haiku", reasoning: false, contextWindow: 200_000, cost: COST },
@@ -50,6 +38,7 @@ const ROWS = [
 	},
 	{
 		provider: providerId("b"),
+		name: "OpenAI",
 		providerName: "OpenAI",
 		models: [{ model: modelId("gpt"), name: "GPT", reasoning: false, contextWindow: 128_000, cost: COST }],
 	},
@@ -58,10 +47,10 @@ const ROWS = [
 export default defineFacet((_host, self) => {
 	self.contribute(Translations, messages.translations);
 	appView(self, {
-		app: providersPickerPlugin.app("home"),
+		id: providersPickerPlugin.app("home"),
 		title: messages.message("home"),
-		Icon: FolderIcon,
-		View: Pickers,
+		icon: FolderIcon,
+		component: Pickers,
 	});
 });
 
@@ -80,7 +69,7 @@ function Pickers() {
 	return <Choosing />;
 }
 
-/** What the hooks answer: a new session's models in `workspace` (twice, as two components ask), a session's. */
+/** What the hooks answer: a new session's models in `workspace` (twice, as two components ask), a session's own. */
 function Hooks({ workspace, session }: { readonly workspace: WorkspaceId; readonly session: SessionId | undefined }) {
 	return (
 		<div>
@@ -91,21 +80,35 @@ function Hooks({ workspace, session }: { readonly workspace: WorkspaceId; readon
 	);
 }
 
-/** `useNewSessionModels(workspace)` as JSON (`undefined` while loading or denied). */
+/** `useSessionModels(workspace, "new")`'s rows as JSON (`undefined` while not ready: loading, denied or failed). */
 function NewRows({ id, workspace }: { readonly id: string; readonly workspace: WorkspaceId }) {
-	const rows = useNewSessionModels(workspace);
+	const models = useSessionModels(workspace, "new");
 	return (
 		<pre data-rows={id}>
-			{rows === undefined ? "undefined" : JSON.stringify(rows.map(({ models }) => models.map((info) => info.model)))}
+			{models.kind !== "ready"
+				? "undefined"
+				: JSON.stringify(models.rows.map((row) => row.models.map((info) => info.model)))}
 		</pre>
 	);
 }
 
-/** `useSessionModels(session)` as JSON. */
+/** `useSessionModels(session, "own")` as JSON. */
 function SessionRows({ session }: { readonly session: SessionId | undefined }) {
-	const rows = useSessionModels(session);
-	return <pre data-rows="session">{rows === undefined ? "undefined" : JSON.stringify(rows)}</pre>;
+	const models = useSessionModels(session, "own");
+	return <pre data-rows="session">{models.kind !== "ready" ? "undefined" : JSON.stringify(models.rows)}</pre>;
 }
+
+/** Enough models to scroll, including a name that wraps on a phone. */
+const MANY = [
+	{
+		...ROWS[0]!,
+		models: Array.from({ length: 250 }, (_, i) => ({
+			...ROWS[0]!.models[1]!,
+			model: modelId(`test-${i}`),
+			name: i === 249 ? "Test model 249 with an extended name" : `Test model ${i}`,
+		})),
+	},
+];
 
 /** The pickers in each state. */
 function Choosing() {
@@ -160,6 +163,9 @@ function Choosing() {
 			<div data-picker="loading">
 				<ModelPicker models={undefined} onChange={setValue} value={null} />
 			</div>
+			<div data-picker="loading-ghost">
+				<ModelPicker models={undefined} onChange={setValue} value={null} variant="ghost" />
+			</div>
 			<div data-picker="none">
 				<ModelPicker models={[]} onChange={setValue} value={null} />
 			</div>
@@ -179,6 +185,9 @@ function Choosing() {
 					variant="ghost"
 				/>
 			</div>
+			<RowList data={{ "data-picker": "settings" }}>
+				<ModelPicker models={MANY} onChange={change} value={value} variant="rows" onNone={() => setValue(null)} />
+			</RowList>
 			<div data-picker="gone-none">
 				<ModelPicker
 					models={[]}

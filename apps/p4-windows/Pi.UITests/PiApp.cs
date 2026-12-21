@@ -1,10 +1,12 @@
-// The app under test, driven as a person would: launched from `PI_APP`, read through UI Automation (FlaUI: the cover's
-// `loading`, and the stand-in page's control, which WebView2 gives UI Automation; what the page shows: StandIn.cs), and
-// moved with real input (SendInput through FlaUI) and Windows' own hit test (WM_NCHITTEST). Points are the client
-// area's DIPs; the test process is per-monitor DPI aware, so what it gets from Windows is physical pixels. Each launch
-// has a WebView2 user data folder of its own (WebView2's own variable, which overrides the app's folder), removed once
-// the app ended: no two launches share a browser, and the developer's own stays as it is (Astra, review round 1). A
-// launch owns its process from the start: one whose window never comes is ended all the same.
+// The app under test, driven as a person would: launched from `PI_APP` (or, installed as a package, from its AUMID),
+// read through UI Automation (FlaUI: the cover's `loading`, and the stand-in page's control, which WebView2 gives UI
+// Automation; what the page shows: StandIn.cs), and moved with real input (SendInput through FlaUI) and Windows' own
+// hit test (WM_NCHITTEST). Points are the client area's DIPs; the test process is per-monitor DPI aware, so what it
+// gets from Windows is physical pixels. Each launch has a WebView2 user data folder of its own (WebView2's own
+// variable, which overrides the app's folder), removed once the app ended: no two launches share a browser, and the
+// developer's own stays as it is (Astra, review round 1); a package launched from its AUMID gets none of the test's
+// environment and uses the app's own folder. A launch owns its process from the start: one whose window never comes is
+// ended all the same.
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
@@ -32,7 +34,8 @@ sealed partial class PiApp : IDisposable
 	readonly Application app;
 	readonly UIA3Automation automation;
 	/// <summary>
-	/// The WebView2 user data folder of this launch's own, removed with it; none when the test owns it.
+	/// The WebView2 user data folder of this launch's own, removed with it; none when the test owns it, or for a package
+	/// launched from its AUMID (the app's own folder).
 	/// </summary>
 	readonly string? data;
 
@@ -59,9 +62,7 @@ sealed partial class PiApp : IDisposable
 		{
 			looking = new UIA3Automation();
 			launched = launch();
-			Window = launched.GetMainWindow(looking, Patience)
-				?? throw new InvalidOperationException("the app showed no window");
-			Handle = Window.Properties.NativeWindowHandle.Value;
+			(Window, Handle) = MainWindow(launched, looking);
 		}
 		catch
 		{
@@ -70,6 +71,34 @@ sealed partial class PiApp : IDisposable
 		}
 		app = launched;
 		automation = looking;
+	}
+
+	/// <summary>
+	/// The main window of <paramref name="app"/> and its handle, asked again while UI Automation times out, all within
+	/// one <see cref="Patience"/>: the first answer of a cold start can come later than UI Automation waits for it (an
+	/// ARM64 runner), and a look it gave up on is no answer, not "no window".
+	/// </summary>
+	static (Window Window, nint Handle) MainWindow(Application app, UIA3Automation automation)
+	{
+		var clock = Stopwatch.StartNew();
+		(Window, nint)? found = null;
+		Until(() => "the app's window, answered by UI Automation", () =>
+		{
+			try
+			{
+				// What is left of the patience, never below zero: FlaUI waits forever on a negative timeout.
+				var left = Patience - clock.Elapsed;
+				var window = app.GetMainWindow(automation, left > TimeSpan.Zero ? left : TimeSpan.Zero)
+					?? throw new InvalidOperationException("the app showed no window");
+				found = (window, window.Properties.NativeWindowHandle.Value);
+				return true;
+			}
+			catch (Exception error) when (error is COMException or TimeoutException)
+			{
+				return false;
+			}
+		});
+		return found!.Value;
 	}
 
 	/// <summary>
@@ -117,6 +146,17 @@ sealed partial class PiApp : IDisposable
 	/// data folder, removed with it.
 	/// </summary>
 	public static PiApp Attach(Process process, string folder) => new(() => Application.Attach(process), folder, null);
+
+	/// <summary>
+	/// The installed package's app running as <paramref name="process"/> (started by Windows), once it has a window.
+	/// </summary>
+	public static PiApp AttachPackaged(Process process) => new(() => Application.Attach(process), null, null);
+
+	/// <summary>
+	/// The installed package's app <paramref name="aumid"/>, launched as Start launches it (in its own environment, not
+	/// the test's: its WebView2 data is the app's own); its window found.
+	/// </summary>
+	public static PiApp LaunchPackaged(string aumid) => new(() => Application.LaunchStoreApp(aumid), null, null);
 
 	/// <summary>How the app at <c>PI_APP</c> starts with WebView2's user data in <paramref name="folder"/>.</summary>
 	public static ProcessStartInfo StartInfo(string folder)
@@ -229,6 +269,30 @@ sealed partial class PiApp : IDisposable
 	/// Presses Reload on the cover (the fallback, or a page slow to say ready), as <see cref="PressOnCover"/>.
 	/// </summary>
 	public void Reload() => PressOnCover("reload");
+
+	/// <summary>
+	/// Whether Restart to Update shows (ERNDL-1388), asked again while UI Automation times out: a look it gave up on is
+	/// no answer.
+	/// </summary>
+	public bool OffersRestartToUpdate =>
+		Finds(() => Window.FindFirstDescendant(cf => cf.ByAutomationId("restart-to-update")));
+
+	/// <summary>
+	/// Whether the app says that Restart to Update failed (its dialog), as <see cref="OffersRestartToUpdate"/>.
+	/// </summary>
+	public bool SaysUpdateFailed => Finds(() => Window.FindFirstDescendant(cf => cf.ByAutomationId("update-failed")));
+
+	/// <summary>
+	/// Clicks Restart to Update with real input, at the middle of the button: it lies over the page's top bar, so the
+	/// click shows that Windows and WinUI give it to the button, not to the caption or the page.
+	/// </summary>
+	public void RestartToUpdate()
+	{
+		AutomationElement? button = null;
+		Until(() => "Restart to Update", () => (button = Look("restart-to-update", element => element)) is not null);
+		var bounds = button!.BoundingRectangle;
+		Mouse.Click(new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2));
+	}
 
 	/// <summary>
 	/// Presses the cover's button with the automation id <paramref name="id"/>, once it is there, through UI
@@ -581,13 +645,19 @@ sealed partial class PiApp : IDisposable
 	/// <summary>
 	/// Polls <paramref name="done"/> until it holds, failing after <see cref="Patience"/> with <paramref name="what"/>.
 	/// </summary>
-	public static void Until(Func<string> what, Func<bool> done)
+	public static void Until(Func<string> what, Func<bool> done) => Until(what, done, Patience);
+
+	/// <summary>
+	/// Polls <paramref name="done"/> until it holds, failing after <paramref name="patience"/> with
+	/// <paramref name="what"/>.
+	/// </summary>
+	public static void Until(Func<string> what, Func<bool> done, TimeSpan patience)
 	{
 		var clock = Stopwatch.StartNew();
 		while (!done())
 		{
-			if (clock.Elapsed > Patience)
-				throw new AssertFailedException($"not within {Patience.TotalSeconds} s: {what()}");
+			if (clock.Elapsed > patience)
+				throw new AssertFailedException($"not within {patience.TotalSeconds} s: {what()}");
 			Thread.Sleep(50);
 		}
 	}

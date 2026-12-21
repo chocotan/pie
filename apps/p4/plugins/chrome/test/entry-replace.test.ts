@@ -24,6 +24,7 @@ import {
 	redirectTo,
 	rowsAtMount,
 	scroll,
+	settingsOf,
 	tall,
 } from "./tall-page.ts";
 
@@ -110,10 +111,12 @@ describe("the main area's position over a replace", { skip: BROWSER_SKIP }, () =
 	it("starts at the top after a whole-page view also when a replace puts the main view in its place", async () => {
 		await chromePage(
 			"anna",
-			async (page, { pi, A }) => {
+			async (page, { pi, A, C }) => {
 				const { browser } = page;
-				await page.open(tall([pi, A]));
-				await drawn(browser, A);
+				// The entry below is another page (C's): a replace giving the entry the address of the one below goes back
+				// to that entry instead, which puts its own position back (page-history.ts).
+				await page.open(tall([pi, A, C]));
+				await drawn(browser, C);
 				await scroll(browser, 900);
 				await go(page, pathTo([pi, A], "?view=p4-test-tall-view.whole"));
 				await browser.wait(`document.querySelector('[data-area="page"] [data-tall-row="99"]') !== null`);
@@ -125,9 +128,9 @@ describe("the main area's position over a replace", { skip: BROWSER_SKIP }, () =
 		);
 	});
 
-	// A view writing its route in place as it mounts (Super Admin's `useOpenFocus`, admin-app.tsx, with no tab named) is
-	// a replace keeping what draws the main area (the address but its piece): Back still puts it where it was left. A
-	// replace putting another view or target in place carries nothing (below).
+	// A view writing its route in place as it mounts is a replace keeping what draws the main area (the address but its
+	// piece): Back still puts it where it was left. A replace putting another view or target in place carries nothing
+	// (below).
 	it("carries a restore waiting over a view writing its piece in place", async () => {
 		await chromePage(
 			"anna",
@@ -175,9 +178,9 @@ describe("the main area's position over a replace", { skip: BROWSER_SKIP }, () =
 					`
 					await appeared('[data-tall="${A}"][data-tall-listening]');
 					dispatchEvent(new CustomEvent("tall-view.piece", { detail: "x" }));
-					goTo("/me");`,
+					goTo(${JSON.stringify(settingsOf([pi, A]))});`,
 				);
-				await at(page, "/me");
+				await at(page, settingsOf([pi, A]));
 				await rowsAtMount(browser, undefined);
 				await browser.back();
 				await drawn(browser, A);
@@ -200,9 +203,9 @@ describe("the main area's position over a replace", { skip: BROWSER_SKIP }, () =
 				await scroll(browser, 2100);
 				// Left in the task of the replace, before the frame drew the new entry: only a position handed on is kept.
 				await browser.evaluate(
-					`void (dispatchEvent(new CustomEvent("tall-view.piece", { detail: "x" })), ${goTo("/me")})`,
+					`void (dispatchEvent(new CustomEvent("tall-view.piece", { detail: "x" })), ${goTo(settingsOf([pi, A]))})`,
 				);
-				await at(page, "/me");
+				await at(page, settingsOf([pi, A]));
 				await browser.back();
 				await browser.wait(`location.search === "?view=p4-test-tall-view.tall"`);
 				await drawn(browser, A);
@@ -249,9 +252,9 @@ describe("the main area's position over a replace", { skip: BROWSER_SKIP }, () =
 					`await appeared('[data-tall="${A}"][data-tall-listening]');
 					main.scrollTop = 2300;
 					dispatchEvent(new CustomEvent("tall-view.piece", { detail: "x" }));
-					goTo("/me");`,
+					goTo(${JSON.stringify(settingsOf([pi, A]))});`,
 				);
-				await at(page, "/me");
+				await at(page, settingsOf([pi, A]));
 				await rowsAtMount(browser, undefined);
 				await browser.back();
 				await drawn(browser, A);

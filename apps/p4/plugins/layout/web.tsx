@@ -1,26 +1,24 @@
-// The layout plugin's web facet: the pane layout views place (`PaneLayout`), the page's grid store (`GridStores`:
-// each grid's arrangement in the browser's storage, for the page's life), and its texts. A change of this plugin
-// reloads the layout in place; the tree it shows is its host's.
+// The layout plugin's web facet: the pane layout views place (`PaneLayout`) with its band of tabs and its tab
+// (`PaneTabBar`, `PaneTab`), its commands (`pane-commands.tsx`) and its texts. A change of this plugin reloads the
+// layout in place; the tree it shows is its host's (kept in the host's own page slot), so its arrangement stays across
+// the reload.
 
 import { defineFacet, Translations } from "@earendil-works/p4/v1";
 import { Components, componentOf } from "@earendil-works/p4/v1/web";
-import { PaneLayout } from "./contract.web.ts";
-import { GridStore, GridStores } from "./grid-store.ts";
+import { PaneLayout, PaneTab, PaneTabBar, PaneTabMenu } from "./contract.web.ts";
 import { messages } from "./messages.ts";
+import { paneCommands } from "./pane-commands.tsx";
 import { PaneLayout as PaneLayoutImpl } from "./pane-layout.tsx";
+import { PaneTabBarImpl, PaneTabImpl } from "./tab-bar.tsx";
+import { PaneTabMenuImpl } from "./tab-menu.tsx";
 
-export default defineFacet((host, self) => {
-	host.serve(GridStores, { compose: ([first]) => first?.value });
-	self.contribute(GridStores, new GridStore(pageStorage(), Date.now));
-	self.contribute(Components, [componentOf(PaneLayout, PaneLayoutImpl)]);
+export default defineFacet((_host, self) => {
+	self.contribute(Components, [
+		componentOf(PaneLayout, PaneLayoutImpl),
+		componentOf(PaneTabBar, PaneTabBarImpl),
+		componentOf(PaneTab, PaneTabImpl),
+		componentOf(PaneTabMenu, PaneTabMenuImpl),
+	]);
+	paneCommands(self);
 	self.contribute(Translations, messages.translations);
 });
-
-/** The browser's storage, or none where the page may not use it (a refusal is the browser's: a trust boundary). */
-function pageStorage(): Storage | undefined {
-	try {
-		return localStorage;
-	} catch {
-		return undefined;
-	}
-}

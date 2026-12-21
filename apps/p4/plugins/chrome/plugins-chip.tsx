@@ -1,91 +1,147 @@
-// The owner's Plugins chip (target §21 "Super Admin", Plugins): a status in the top bar (its text is its accessible
-// name), from the owner's `p4.control.plugins`, in the state `chipState` says, inside a link to Super
-// Admin's Plugins tab (`/-/plugins?app=p4.admin.app`, the home form: whatever app home would draw for
-// the reader). The chrome can't import another plugin's files, so it builds the address from the app's id as data. A
-// person who isn't an owner never holds the object (the frame's page hold asks only for an owner).
+// The owner's Plugins status in the title bar links to the Plugins page. The full label names the link and
+// the live status, including on a phone where only changes and updates show a count.
+// A person who isn't an owner never holds the object (the frame's page hold asks only for an owner).
 
-import { Chip, Link } from "@earendil-works/elanor-react";
-import { AdminApp, ControlPlugins, type Reference } from "@earendil-works/p4/v1";
+import { ButtonLink } from "@earendil-works/elanor-react";
+import { ControlPlugins, type PluginsStatus } from "@earendil-works/p4/v1/control";
 import {
 	ErrorIcon,
-	followLink,
+	type Hold,
 	homePath,
+	PolicyIcon,
+	PublishedWithChangesIcon,
+	type Read,
+	RestartAltIcon,
+	ShapesIcon,
 	useHeld,
-	useLive,
+	useLinkHref,
 	useMe,
 	useMessages,
-	useWatch,
-	WarningIcon,
 } from "@earendil-works/p4/v1/web";
-import { type ChipState, chipState } from "./chip-state.ts";
-import { messages } from "./messages.ts";
+import { useId } from "react";
+import { PluginsApp } from "./contract.web.ts";
+import { type ChromeWords, messages } from "./messages.ts";
+import styles from "./top-bar.module.css";
 
 /**
- * The owner's `p4.control.plugins`, the page's one reference; `undefined` for anyone else and while it
- * loads.
+ * The owner's `pi.control.plugins`, the page's one reference, reading what `read` names; loading for anyone else (nothing
+ * held).
  */
-export function useOwnerPlugins(): Reference<typeof ControlPlugins> | undefined {
-	const me = useMe();
-	const owner = me?.kind === "person" && me.owner;
+export function useOwnerPlugins<const R extends Read<typeof ControlPlugins>>(read: R): Hold<typeof ControlPlugins, R> {
+	const owner = useOwner();
 	// Only an owner asks: the object admits nobody else, and a refused hold would be one more round trip per page.
-	const ref = useHeld(ControlPlugins, owner ? {} : undefined);
-	return useLive(ref);
+	return useHeld(ControlPlugins, owner ? {} : undefined, read);
 }
 
-/** The chip's state for the page: none for anyone but an owner. */
-export function usePluginsChip(): ChipState {
-	const plugins = useOwnerPlugins();
-	const marks = useWatch(plugins?.marks);
-	const failures = useWatch(plugins?.failures);
-	if (marks === undefined || failures === undefined) return { kind: "none" };
-	return chipState(marks, failures);
+/** Whether the person signed in is an owner: the ways into the Plugins page show only for one. */
+export function useOwner(): boolean {
+	const me = useMe();
+	return me?.kind === "person" && me.owner;
 }
 
-/** Super Admin's Plugins tab, in the home form (the app's id and the tab's key are Super Admin's, ERNDL-1274). */
-const PLUGINS_TAB = homePath(["plugins"], AdminApp);
+/** What the chip reads: the status the server works out. */
+const CHIP = ["status"] as const;
 
 /**
- * The chip, for a state that shows one: its icon and words, on a phone its icon alone; its words its accessible name
- * on both (a status takes its name from its label, not from its text, and the link around it takes the status's);
- * a click opens the Plugins tab (a history step).
+ * The chip's state for the page, as the server says it (one object while it says the same: the chrome's bars take it
+ * as a prop); none for anyone but an owner, or while it isn't known.
  */
-export function PluginsChip(props: {
-	readonly state: Exclude<ChipState, { readonly kind: "none" }>;
-	readonly narrow: boolean;
+export function usePluginsChip(): PluginsStatus {
+	const plugins = useOwnerPlugins(CHIP);
+	return plugins.kind === "ready" ? plugins.held.data.status : NO_CHIP;
+}
+
+const NO_CHIP: PluginsStatus = { kind: "none" };
+
+/** The owner's Plugins app's page, in the home form. */
+export const PLUGINS_PAGE = homePath([], PluginsApp);
+
+const ICONS = {
+	updates: ShapesIcon,
+	changed: PublishedWithChangesIcon,
+	restart: RestartAltIcon,
+	failed: ErrorIcon,
+	policy: PolicyIcon,
+};
+
+/** A link to Plugins, never an action on the pending changes. */
+export function PluginsChip({
+	state,
+	compact,
+}: {
+	readonly state: Exclude<PluginsStatus, { readonly kind: "none" }>;
+	readonly compact: boolean;
 }) {
-	const { state, narrow } = props;
 	const { t } = useMessages(messages);
-	const text =
-		state.kind === "failed"
-			? t("applyFailed")
-			: state.kind === "restart"
-				? t("restartNeeded")
-				: t("pluginsChanged", state.count);
-	const Icon = state.kind === "failed" ? ErrorIcon : WarningIcon;
+	const linkHref = useLinkHref();
+	const id = useId();
+	const text = chipText(state, t);
+	const Icon = ICONS[state.kind];
+	const counted = compact && (state.kind === "changed" || state.kind === "updates");
 	return (
-		<Link data-plugins-link="" href={PLUGINS_TAB} onClick={(event) => followLink(event, PLUGINS_TAB)}>
-			<Chip.Root
-				aria-label={text}
-				data-plugins-chip={state.kind}
-				density="compact"
-				role="status"
-				semantic={state.kind === "failed" ? "negative" : "warning"}
-				variant="soft"
-			>
-				<Chip.Icon>
-					<Icon />
-				</Chip.Icon>
-				{narrow ? null : <Chip.Label>{text}</Chip.Label>}
-			</Chip.Root>
-		</Link>
+		<ButtonLink
+			aria-labelledby={id}
+			className={compact ? styles.compact : styles.plugins}
+			data-plugins-link=""
+			hierarchy="tertiary"
+			href={linkHref(PLUGINS_PAGE)}
+			semantic={state.kind === "failed" || state.kind === "policy" ? "negative" : "neutral"}
+		>
+			<output aria-label={text} aria-live="polite" className={styles.status} data-plugins-chip={state.kind} id={id}>
+				<Icon />
+				{counted ? (
+					<span
+						className={styles.count}
+						data-plugins-count={state.count > 9 ? "overflow" : ""}
+						aria-hidden="true"
+						dir="ltr"
+					>
+						{t("pluginCount", state.count)}
+					</span>
+				) : null}
+				{compact ? null : <span className={styles.label}>{text}</span>}
+			</output>
+		</ButtonLink>
 	);
 }
 
+/** The short status for the Plugins row in Settings. */
+export function chipShort(state: Exclude<PluginsStatus, { readonly kind: "none" }>, t: ChromeWords): string {
+	switch (state.kind) {
+		case "failed":
+			return t("applyFailedShort");
+		case "policy":
+			return t("policyShort");
+		case "restart":
+			return t("restartShort");
+		case "changed":
+			return t("changesShort", state.count);
+		case "updates":
+			return t("updatesShort", state.count);
+	}
+}
+
+/** A status in its full words. */
+function chipText(state: Exclude<PluginsStatus, { readonly kind: "none" }>, t: ChromeWords): string {
+	switch (state.kind) {
+		case "failed":
+			return t("pluginsFailed", state.count);
+		case "policy":
+			return t("policyProblem");
+		case "restart":
+			return t("restartNeeded");
+		case "changed":
+			return t("pluginsChanged", state.count);
+		case "updates":
+			return t("updatesAvailable", state.count);
+	}
+}
+
 /**
- * The owner's page hold (`pageHold`): `p4.control.plugins` held for the page's life, so the chip shows
+ * The owner's page hold (`pageHold`): `pi.control.plugins` held for the page's life, so the chip shows
  * at once.
  */
 export function OwnerPluginsHold() {
-	useOwnerPlugins();
+	useOwnerPlugins(CHIP);
 	return null;
 }

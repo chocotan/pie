@@ -1,170 +1,205 @@
-// Share's Add people (target §14, §18), in a sheet: the persons and groups the reader may give a role here (the
-// picker's `people`) or the sessions' agents (`useAgentsPicker`), searched; one picked, then its rung (Viewer first,
-// the least), then Add: one `setRole` here or on the thing. A session's agents given a role outside their session make
-// that session Private in the same commit (target §11, "A setup agent"): the sheet says so before Add, as Private's
-// switch names who stops coming in, unless the session is Private already; while that is unknown it says so and Add
-// waits. A refusal (a party no longer offered, a group outside its subtree) is shown in words and the sheet stays.
+// Share's Add access step: one recipient and one role (Participant to begin with), saved with one `setRole`. Picking a
+// recipient closes its list and shows the chosen name; someone it doesn't find is invited by link instead (`onInvite`,
+// with the search's words as the link's name), and a group it doesn't find is made (`onMakeGroup`). Back returns to
+// the previous step. A party Share lists
+// already keeps the plugin roles it has here (`setRole` changes the rung only). A session's agents given a role outside
+// their session make that session Private in the same commit (target §11, "A setup agent"), so the sheet says so before
+// Add; while that is unknown, Add waits.
 
-import { Button, SegmentedControl, Stack, Text } from "@earendil-works/elanor-react";
-import type { PickerRow, Rung, ThingId, WorkspaceId } from "@earendil-works/p4/v1";
+import { Button, Heading, Stack, Text } from "@earendil-works/elanor-react";
+import type { Rung, ThingId, WorkspaceId } from "@earendil-works/p4/v1";
+import { RUNGS } from "@earendil-works/p4/v1";
 import {
+	ArrowBackIcon,
+	PickRow,
+	RowList,
 	SheetFrame,
 	useAction,
 	useMessages,
 	useNarrowViewport,
-	useWatch,
 	useWorkspace,
 } from "@earendil-works/p4/v1/web";
-import { type ReactNode, useState } from "react";
-import { ActionError } from "./action-error.tsx";
-import { sessionWorkspace } from "./contract.ts";
-import { useDialog } from "./dialog.ts";
+import { useDialog } from "@earendil-works/p4/v1/web/kit";
+import { createElement, useEffect, useId, useRef, useState } from "react";
+import { ErrorLine } from "./error-line.tsx";
 import { page, RUNG_WORD } from "./page-messages.ts";
-import styles from "./page-parts.module.css";
-import { usePartyLabel } from "./party-label.ts";
-import { PartyPicker } from "./party-picker.tsx";
-import { RUNGS } from "./rungs.ts";
+import { partyIcon, usePartyLabel } from "./party-label.ts";
+import { RECIPIENT_TABS, type Recipient, RecipientPicker, START_RECIPIENT_BROWSE } from "./recipient-picker.tsx";
+import styles from "./share-rows.module.css";
 import type { ShareTicks } from "./share-ticks.ts";
+import { INFO } from "./workspace-info.ts";
 
-/** Add people to `workspace` (or to `thing` there, living at `home`), for Share holder `share`. */
-export function AddPeople({
-	workspace,
-	thing,
-	home,
-	share,
-	onClose,
-}: {
+type AddPeopleProps = {
 	readonly workspace: WorkspaceId;
 	readonly thing: ThingId | undefined;
 	/** Where the row sits: `workspace`, or the thing's home (where the World judges a session's agents' row). */
 	readonly home: WorkspaceId;
 	readonly share: ShareTicks;
+	/** Opens the invite sheet for someone the picker doesn't find, named `note` to begin with. */
+	readonly onInvite: (note: string) => void;
+	/** Opens Make group, named `name` to begin with (a workspace's Share only). */
+	readonly onMakeGroup: ((name: string) => void) | undefined;
 	readonly onClose: () => void;
-}) {
+};
+
+/**
+ * Add access when the current Share is inline on a Settings page and has no sheet of its own. Invite by link and New
+ * group close its sheet first and open theirs once it ended: a sheet opened while this one closes would go with it.
+ */
+export function AddPeopleDialog({ onClose, onInvite, onMakeGroup, ...props }: AddPeopleProps) {
 	const { t } = useMessages(page);
-	const label = usePartyLabel();
-	const { sheet, open } = useDialog(onClose);
-	// A phone's segments are 48 px tall (page.md's touch targets).
-	const segment = useNarrowViewport() ? styles.touch : undefined;
-	const action = useAction();
-	const [among, setAmong] = useState<"people" | "agents">("people");
-	const [picked, setPicked] = useState<PickerRow | undefined>(undefined);
-	const [role, setRole] = useState<Rung>("viewer");
+	// The sheet a way on asked for, opened once this one ended; else Share's own list (`onClose`).
+	const next = useRef<(() => void) | undefined>(undefined);
+	const { sheet, open } = useDialog(() => (next.current ?? onClose)());
 	if (!open) return null;
+	const then = (step: () => void) => {
+		next.current = step;
+		sheet.close();
+	};
 	return (
 		<SheetFrame onClose={sheet.close} title={t("addPeople")}>
-			<div className={styles.fields} data-things-add-people-sheet="">
-				<SegmentedControl.Root
-					onValueChange={(value) => setAmong(value[0] === "agents" ? "agents" : "people")}
-					value={[among]}
-				>
-					<SegmentedControl.Item className={segment} data-things-add-among="people" value="people">
-						{t("addPeoplePeople")}
-					</SegmentedControl.Item>
-					<SegmentedControl.Item className={segment} data-things-add-among="agents" value="agents">
-						{t("addPeopleAgents")}
-					</SegmentedControl.Item>
-				</SegmentedControl.Root>
-				<PartyPicker
-					disabled={action.pending}
-					key={among}
-					label={t("addPeopleFind")}
-					onPick={setPicked}
-					purpose={among}
-					workspace={workspace}
-				/>
-				{picked === undefined ? null : (
-					<SessionPrivacy session={outsideSession(picked, home)}>
-						{(privacy) => (
-							<Stack gap="small">
-								<Text data-things-add-picked={picked.partyKey}>
-									{t("addPeopleChosen", label(picked.party, picked.name))}
-								</Text>
-								{privacy === "stays" ? null : (
-									<Text className={styles.hint} data-things-add-agent-private="">
-										{t("addAgentPrivate", label(picked.party, picked.name))}
-									</Text>
-								)}
-								<Text>{t("addPeopleRole")}</Text>
-								<SegmentedControl.Root
-									onValueChange={(value) => setRole(RUNGS.find((each) => each === value[0]) ?? "viewer")}
-									value={[role]}
-								>
-									{RUNGS.map((each) => (
-										<SegmentedControl.Item
-											className={segment}
-											data-things-add-role={each}
-											key={each}
-											value={each}
-										>
-											{t(RUNG_WORD[each])}
-										</SegmentedControl.Item>
-									))}
-								</SegmentedControl.Root>
-								<ActionError text={action.error} />
-								<Button
-									data-things-add-go=""
-									disabled={action.pending || privacy === "unknown"}
-									onClick={() =>
-										action.run(async (ctx) => {
-											await share.setRole(
-												{ party: picked.party, role, ...(thing === undefined ? {} : { thing }) },
-												ctx,
-											);
-											sheet.close();
-										})
-									}
-								>
-									{t("addPeopleGo")}
-								</Button>
-							</Stack>
-						)}
-					</SessionPrivacy>
-				)}
-			</div>
+			<AddPeople
+				{...props}
+				onClose={sheet.close}
+				onInvite={(note) => then(() => onInvite(note))}
+				onMakeGroup={onMakeGroup === undefined ? undefined : (name) => then(() => onMakeGroup(name))}
+			/>
 		</SheetFrame>
 	);
 }
 
-/**
- * What the row does to a session's Private: `goes` (the session goes Private with it), `stays` (no session's agents
- * given a row outside it, or the session Private already), `unknown` (its info still loading: the sheet warns and Add
- * waits).
- */
-type Privacy = "goes" | "stays" | "unknown";
-
-/** The session whose agents `picked` names when the row sits outside it (`home`: where it sits), else none. */
-function outsideSession(picked: PickerRow, home: WorkspaceId): WorkspaceId | undefined {
-	if (picked.party.kind !== "agent") return undefined;
-	const session = sessionWorkspace(picked.party.session);
-	return session === home ? undefined : session;
-}
-
-/** `children` drawn with what the row does to `session`'s Private (see `Privacy`); no session: it stays. */
-function SessionPrivacy({
-	session,
-	children,
-}: {
-	readonly session: WorkspaceId | undefined;
-	readonly children: (privacy: Privacy) => ReactNode;
-}) {
-	return session === undefined ? children("stays") : <HeldPrivacy session={session}>{children}</HeldPrivacy>;
-}
-
-/**
- * `children` drawn with `session`'s Private as its workspace's live info says: `unknown` while it loads; `goes` where
- * the info doesn't tell (the reader inert there, or refused it), as the write may make it Private.
- */
-function HeldPrivacy({
-	session,
-	children,
-}: {
-	readonly session: WorkspaceId;
-	readonly children: (privacy: Privacy) => ReactNode;
-}) {
-	const held = useWorkspace(session);
-	const info = useWatch(held.kind === "ready" ? held.ref.info : undefined);
-	if (held.kind === "loading" || (held.kind === "ready" && info === undefined)) return children("unknown");
-	if (info?.present === true && info.private) return children("stays");
-	return children("goes");
+/** Grant one recipient access to `workspace` or to `thing` there. The containing Share returns to its list on save. */
+export function AddPeople({
+	workspace,
+	thing,
+	home,
+	share,
+	onInvite,
+	onMakeGroup,
+	onClose,
+	inSheet = false,
+}: AddPeopleProps & { readonly inSheet?: boolean }) {
+	const { t } = useMessages(page);
+	const label = usePartyLabel();
+	const narrow = useNarrowViewport();
+	const action = useAction(share);
+	const [picked, setPicked] = useState<Recipient | undefined>();
+	const [browse, setBrowse] = useState(START_RECIPIENT_BROWSE);
+	const [role, setRole] = useState<Rung>("participant");
+	const { row, description } = picked ?? {};
+	const recipientId = useId();
+	const privacyNoteId = `${recipientId}-privacy`;
+	const backButton = useRef<HTMLButtonElement>(null);
+	const backStep = row !== undefined ? "recipient" : browse.place !== undefined ? "workspace" : "share";
+	useEffect(() => {
+		if (inSheet || backStep !== "share") backButton.current?.focus();
+	}, [backStep, inSheet]);
+	const recipient = row === undefined ? "" : label(row.party, row.name);
+	const session = row?.party.kind === "agent" && row.party.session !== home ? row.party.session : undefined;
+	const privacy = useWorkspace(session, INFO);
+	const info = privacy.kind === "ready" ? privacy.held.data.info : undefined;
+	// No extra hold for people or groups. If the reader can't see the session, warn that it may go Private.
+	const warns = session !== undefined && !(info?.present === true && info.private);
+	const privacyUnknown = session !== undefined && (privacy.kind === "loading" || privacy.kind === "failed");
+	const save = () => {
+		if (row === undefined) return;
+		return action.run(async (ctx) => {
+			await share.setRole({ party: row.party, role, ...(thing === undefined ? {} : { thing }) }, ctx);
+			onClose();
+		});
+	};
+	const back = () => {
+		if (backStep === "recipient") setPicked(undefined);
+		else if (backStep === "workspace") setBrowse({ ...browse, place: undefined });
+		else onClose();
+	};
+	const backText =
+		backStep === "recipient"
+			? browse.place === undefined
+				? t("pickerBackToTab", t(RECIPIENT_TABS[browse.tab]))
+				: t("pickerBackSessions")
+			: backStep === "workspace"
+				? t("pickerBackWorkspaces")
+				: t("addPeopleBack");
+	return (
+		<Stack align="stretch" className={styles.accessStep} data-things-add-people-sheet="">
+			<Stack gap="xSmall">
+				<Button
+					data-things-add-back=""
+					disabled={action.pending}
+					hierarchy="tertiary"
+					iconStart={<ArrowBackIcon />}
+					onClick={back}
+					ref={backButton}
+				>
+					{backText}
+				</Button>
+				{inSheet && row === undefined ? (
+					<Heading level={3} size={5}>
+						{t("addPeople")}
+					</Heading>
+				) : null}
+			</Stack>
+			{row === undefined ? (
+				<RecipientPicker
+					autoFocus={!inSheet}
+					browse={browse}
+					excludeSession={thing === undefined ? workspace : undefined}
+					onBrowse={setBrowse}
+					onInvite={onInvite}
+					onMakeGroup={onMakeGroup}
+					onPick={setPicked}
+					workspace={workspace}
+				/>
+			) : (
+				<>
+					<Stack direction="row" gap="small">
+						<span aria-hidden="true" className={styles.recipientIcon}>
+							{createElement(partyIcon(row.party))}
+						</span>
+						<Stack className={styles.recipientText} data-things-add-recipient="" gap="xxSmall">
+							<Text id={recipientId}>{recipient}</Text>
+							{description === undefined ? null : <Text className={styles.accessDetail}>{description}</Text>}
+						</Stack>
+					</Stack>
+					<RowList>
+						<PickRow
+							data={{ "data-things-add-role": role }}
+							label={t("roleLabel")}
+							onPick={setRole}
+							pending={action.pending}
+							presentation="dropdown"
+							options={RUNGS.map((value) => ({ value, label: t(RUNG_WORD[value]) }))}
+							value={role}
+						/>
+					</RowList>
+					{row.party.kind === "agent" ? (
+						<Stack gap="xSmall">
+							<Text className={styles.accessDetail}>{t("pickerAgentScope")}</Text>
+							{warns ? (
+								<Text className={styles.accessDetail} data-things-add-agent-private="" id={privacyNoteId}>
+									{t("addAgentPrivate")}
+								</Text>
+							) : null}
+						</Stack>
+					) : null}
+				</>
+			)}
+			<ErrorLine text={privacy.kind === "failed" ? privacy.error : undefined} />
+			<ErrorLine text={action.error} />
+			{row === undefined ? null : (
+				<Stack align={narrow ? "stretch" : "end"}>
+					<Button
+						aria-describedby={warns ? `${recipientId} ${privacyNoteId}` : recipientId}
+						data-things-add-go=""
+						disabled={privacyUnknown}
+						onClick={save}
+						pending={action.pending}
+					>
+						{t("grantAccess")}
+					</Button>
+				</Stack>
+			)}
+		</Stack>
+	);
 }

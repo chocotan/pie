@@ -2,9 +2,9 @@
 // owner link when the window has to sign in anew (WindowState: `Redeeming`, only when the web view keeps no sign-in or
 // the Pi refused it). The channel never signs in itself: the window redeems the link in a document of the Pi
 // (PageSignIn), as p4's own link page does, so the sign-in is the web view's, named by its user agent. The app never
-// starts or stops a Pi. For now the app's stand-in answers (`Pi/StandInChannel.cs`); the channel to a remote Pi takes
-// its place (ERNDL-1088, its Windows part ERNDL-1227), and a Pi on this PC waits for p4's command channel on Windows
-// (ERNDL-1059): the window's model (PageModel) knows the channel by this interface only.
+// starts or stops a Pi. The default Pi on this PC answers over p4's command channel (`LocalPiChannel.cs`) once p4 made
+// its data directory, else the app's stand-in (`Pi/StandInChannel.cs`); the channel to a remote Pi comes beside them
+// (ERNDL-1088, its Windows part ERNDL-1227): the window's model (PageModel) knows the channel by this interface only.
 namespace Pi.Core;
 
 /// <summary>The channel to the Pi the app shows.</summary>
@@ -24,9 +24,9 @@ public interface IPiChannel
 	Task<Uri> ConnectAsync(CancellationToken cancellation);
 
 	/// <summary>
-	/// A fresh one-time owner link of the Pi (p4's form: <c>/_p4/sign-in/owner/#&lt;token&gt;</c> on its origin), which
-	/// signs a browser in: never logged. Throws when the Pi gives none. Cancelled through
-	/// <paramref name="cancellation"/> when the window closes.
+	/// A fresh one-time owner link of the Pi (p4's form: <c>/_p4/sign-in/owner/#&lt;token&gt;</c> on its origin, under
+	/// <c>/_pi-roam/</c> from step 2 of the rename on), which signs a browser in: never logged. Throws when the Pi gives
+	/// none. Cancelled through <paramref name="cancellation"/> when the window closes.
 	/// </summary>
 	Task<Uri> OwnerLinkAsync(CancellationToken cancellation);
 }

@@ -2,14 +2,18 @@
 // facets (its core and the signed-in route) over a runtime that records `closeLinks` and says where it listens, and the
 // sign-in plugin. `request` builds a Web request with a sign-in token carried as a bearer token, as a link's
 // subprotocol, or none.
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Context, P4Principal, PluginFacet, SignInId } from "@earendil-works/p4/v1";
 import type { ServerRuntime } from "@earendil-works/p4/v1/server";
-import { SIGNED_IN, serverCoreFacet } from "../../../src/server.ts";
-import { type World, world } from "../../things/test/world.ts";
+import { standInConfig } from "@earendil-works/p4/v1/testing";
+import { SIGNED_IN, serverCoreFacet } from "../../../test/base.ts";
+import { type World, world } from "../../../test/things/world.ts";
 import signInServer from "../server.ts";
 
 /** The sign-in plugin as a host loads it. */
-export const SIGN_IN: PluginFacet<P4Principal> = { name: "p4.sign-in", facet: signInServer };
+export const SIGN_IN: PluginFacet<P4Principal> = { name: "pi.sign-in", facet: signInServer };
 
 /** A world with the sign-in plugin: the sign-ins whose links the base was asked to close, in order. */
 export type SignInWorld = World & { readonly closed: SignInId[] };
@@ -27,19 +31,22 @@ export async function signInWorld(
 	const base = serverCoreFacet(runtime(closed, listening));
 	const w = await world(
 		context,
-		[{ name: "p4.server", facet: base }, { name: "p4.signed-in", facet: SIGNED_IN }, SIGN_IN, ...more],
-		{ http: true, ...(at === undefined ? {} : { at }) },
+		[{ name: "pi.server", facet: base }, { name: "pi.signed-in", facet: SIGNED_IN }, SIGN_IN, ...more],
+		at === undefined ? {} : { at },
 	);
 	return Object.assign(w, { closed });
 }
 
 /**
- * The base's runtime as far as the things and sign-in plugins read it: listening on 4242 (or not yet), the sign-ins
- * whose links it was asked to close pushed to `closed`.
+ * The base's runtime as far as the things and sign-in plugins read it: listening on 4242 (or not yet), a data directory
+ * with no carry-over file, no config files, the sign-ins whose links it was asked to close pushed to `closed`.
  */
 export function runtime(closed: SignInId[], listening = true): ServerRuntime {
 	return {
 		machine: { user: "ann", hostname: "test" },
+		config: standInConfig(),
+		// A folder that is never made: no restore's carry-over file in it.
+		dataDir: join(tmpdir(), `p4-sign-in-test-${randomUUID()}`),
 		listening: () => (listening ? { host: "127.0.0.1", port: 4242 } : undefined),
 		closeLinks: (signIn: SignInId) => void closed.push(signIn),
 	} as unknown as ServerRuntime;
@@ -58,7 +65,7 @@ export function request(
 	// A listener knows a request's `Host`; a Web request built here names it itself.
 	const headers = new Headers({ host: "127.0.0.1" });
 	if (token !== undefined && carried === "bearer") headers.set("authorization", `Bearer ${token}`);
-	if (token !== undefined && carried === "subprotocol") headers.set("sec-websocket-protocol", `p4, p4.token.${token}`);
+	if (token !== undefined && carried === "subprotocol") headers.set("sec-websocket-protocol", `p4, pi.token.${token}`);
 	if (body !== undefined) headers.set("content-type", "application/json");
 	return new Request(`http://127.0.0.1${path}`, {
 		method,

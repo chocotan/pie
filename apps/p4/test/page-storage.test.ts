@@ -5,7 +5,8 @@
 // entry follows the head's read of the token (shown signed out when the head read none, loaded again when the token
 // went since); a page started without a token deletes nothing; the token a page starts with is kept in this tab's
 // session storage (what its Sign out ends), and a page started without one keeps none there; every render of its one
-// root is inside Base UI's `CSPProvider` with `disableStyleElements` (the CSP blocks Base UI's inline style). In a
+// root is inside Base UI's `CSPProvider` with `disableStyleElements` (the CSP blocks Base UI's inline style), around the
+// Markdown engines' provider and the code colors' tokenizer. In a
 // browser, at both widths, light and dark: a page opened without a token shows itself signed out, its scripts served
 // signed out, nothing deleted from storage; a signed-in page whose sign-in is revoked loses its link, its token answers
 // 401, and it forgets the token and loads again signed out; of two tabs, the old one's refused token is forgotten only
@@ -17,12 +18,25 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import vm from "node:vm";
-import { BACKGROUND_CONTEXT as context, SIGN_IN_STORAGE, type SignInId } from "@earendil-works/p4/v1";
-import { SignIns } from "@earendil-works/p4/v1/server";
+import {
+	BACKGROUND_CONTEXT as context,
+	forgetSignIn,
+	PAGE_SIGN_IN_STORAGE,
+	SIGN_IN_STORAGE,
+	type SignInId,
+} from "@earendil-works/p4/v1";
+import { SignIns } from "@earendil-works/p4/v1/server/sign-in";
 import { BROWSER_SKIP, ids, type OpenedPage, openPage, SHOTS } from "@earendil-works/p4/v1/testing";
 import { transform } from "esbuild";
-import { LOOKS, type Look } from "../plugins/things/test/page-world.ts";
-import { forgetSignIn, PAGE_SIGN_IN_STORAGE, SIGNED_IN_PATH } from "../src/app.ts";
+import { SIGNED_IN_PATH } from "../src/app.ts";
+
+import { LOOKS, type Look } from "./page-tools.ts";
+
+/** An element as the stubbed JSX runtime makes it. */
+type Shown = {
+	readonly type: unknown;
+	readonly props: { readonly disableStyleElements?: boolean; readonly children?: Shown };
+};
 
 /**
  * The page's entry run in a sandbox with `stored` as the origin's storage and `tab` as the tab's, after a head that read
@@ -48,32 +62,59 @@ async function page(
 	const forgot: string[] = [];
 	const element = (type: unknown, props: Record<string, unknown>) => ({ type, props });
 	const modules: Record<string, unknown> = {
+		// No apply here: the page's reload state never changes (its errors' keys start over at one).
+		"@earendil-works/chord": { reloadState: () => ({ subscribe: () => {}, read: () => ({ applying: false }) }) },
 		"@earendil-works/chord/web": {
 			startPage: (options: { canRetry: () => Promise<boolean>; render: (host: object) => void }) => {
 				retry = options.canRetry;
 				draw = options.render;
 			},
 		},
-		"@earendil-works/p4/v1": { defineFacet: () => ({}) },
-		"@earendil-works/p4/v1/web": { HostProvider: "HostProvider", startPageHistory: () => {} },
-		"@base-ui/react/csp-provider": { CSPProvider: "CSPProvider" },
+		"@earendil-works/chord/react": { HostProvider: "HostProvider", useHost: () => ({}) },
+		"../api/v1/web/route.ts": { startPageHistory: () => {} },
+		"@earendil-works/elanor-react": { CSPProvider: "CSPProvider" },
+		"@earendil-works/elanor-markdown/react": { MarkdownEnginesProvider: "MarkdownEnginesProvider" },
+		"./engines.ts": { pageEngines: () => ({}) },
+		"../api/v1/web/code-colors.ts": { CodeTokenizerContext: "CodeTokenizerContext" },
+		"./page-facet.ts": { pageFacet: () => ({}) },
+		"./page-plugins.ts": { pagePluginReports: () => ({ failed: () => {}, started: () => {} }) },
+		// The page's error collector sends nothing here; page-errors-collector.test.ts covers it.
+		"./page-errors.ts": {
+			PageErrorCollector: class {
+				connect() {}
+			},
+			sendOnHost: () => () => {},
+		},
+		"../api/v1/shared/report-sink.ts": { setReportSink: () => {} },
+		// No Chord host here to hold OffPlugins; quiet-reports.test.tsx covers that subscription.
+		"./quiet-reports.ts": {
+			QuietReports: class {
+				started() {}
+			},
+		},
+		"./web-modules.ts": { WEB_MODULES: {} },
 		"./signed-out.tsx": { SignedOut: "SignedOut" },
 		"./too-old.tsx": { TooOld: "TooOld" },
+		"./no-root.tsx": { NoRoot: "NoRoot" },
 		"react/jsx-runtime": { jsx: element, jsxs: element },
 		"react-dom/client": {
 			createRoot: () => {
 				const rendered: unknown[] = [];
 				roots.push(rendered);
 				return {
-					render: (shown: {
-						type: unknown;
-						props: { disableStyleElements?: boolean; children?: { type: unknown } };
-					}) =>
-						void rendered.push(
-							shown.type === "CSPProvider" && shown.props.disableStyleElements === true
-								? shown.props.children?.type
-								: `not in the CSP provider: ${String(shown.type)}`,
-						),
+					render: (shown: Shown) => {
+						const engines = shown.props.children;
+						const code = engines?.props.children;
+						rendered.push(
+							shown.type !== "CSPProvider" || shown.props.disableStyleElements !== true
+								? `not in the CSP provider: ${String(shown.type)}`
+								: engines?.type !== "MarkdownEnginesProvider"
+									? `not in the engines' provider: ${String(engines?.type)}`
+									: code?.type !== "CodeTokenizerContext"
+										? `not in the code colors' context: ${String(code?.type)}`
+										: code.props.children?.type,
+						);
+					},
 				};
 			},
 		},
@@ -91,8 +132,10 @@ async function page(
 			getElementById: () => ({}),
 			documentElement: { hasAttribute: (name: string) => name === "head-signed-out" && head === "signedOut" },
 		},
-		// A browser with the Navigation API (the page's entry checks for it).
-		window: { navigation: {} },
+		// A browser with the Navigation API (the page's entry checks for it), and no service workers (the page
+		// registers its own where they exist: nothing for its sign-out to read).
+		window: { navigation: {}, addEventListener: () => {} },
+		navigator: {},
 		fetch: () => reply.promise,
 		location: { reload: () => void loads.again++ },
 		localStorage: {
@@ -237,9 +280,9 @@ async function signedIn(name: string, look: Look, fn: (page: OpenedPage) => Prom
 }
 
 /**
- * What a page runs before its own scripts to see its own sign-in checks (the page's `fetch` of `/_p4/signed-in`, which
- * the browser's resource timing leaves out, and `Browser` follows no network events): each one's bearer token and the
- * status it was answered, kept in the tab's `sessionStorage` (`CHECKS`) across the page's loads.
+ * What a page runs before its own scripts to see its own sign-in checks (the page's `fetch` of `/_pi-roam/signed-in`,
+ * which the browser's resource timing leaves out, and `Browser` follows no network events): each one's bearer token and
+ * the status it was answered, kept in the tab's `sessionStorage` (`CHECKS`) across the page's loads.
  */
 const SIGNED_IN_CHECKS = `const realFetch = window.fetch.bind(window);
 window.fetch = async (input, init) => {
@@ -269,7 +312,9 @@ async function signIns(page: OpenedPage): Promise<readonly SignInId[]> {
 	);
 }
 
-/** Revokes Anna's sign-in `signIn` as server code does (`/me` on another device alike): its links close. */
+/**
+ * Revokes Anna's sign-in `signIn` as server code does (her own modal route on another device alike): its links close.
+ */
 function revoke(page: OpenedPage, signIn: SignInId): Promise<boolean> {
 	return page.server.host.root(
 		async (ctx) => (await ctx.get(SignIns, {})).revoke({ person: ids.person("anna"), signIn }, ctx),
@@ -277,7 +322,7 @@ function revoke(page: OpenedPage, signIn: SignInId): Promise<boolean> {
 	);
 }
 
-/** What `/_p4/signed-in` answers for `token`. */
+/** What `/_pi-roam/signed-in` answers for `token`. */
 async function signedInStatus(page: OpenedPage, token: string): Promise<number> {
 	const response = await fetch(`${page.origin}${SIGNED_IN_PATH}`, { headers: { Authorization: `Bearer ${token}` } });
 	await response.body?.cancel();

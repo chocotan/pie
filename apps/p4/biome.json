@@ -15,11 +15,26 @@
 			"recommended": true,
 			"style": {
 				"noNonNullAssertion": "off"
+			},
+			"correctness": {
+				"useExhaustiveDependencies": {
+					"level": "error",
+					"options": {
+						"hooks": [
+							{
+								"name": "useMakeState",
+								"closureIndex": 1,
+								"dependenciesIndex": 2
+							}
+						]
+					}
+				}
 			}
 		}
 	},
 	"files": {
 		"includes": [
+			"config/**",
 			"src/**",
 			"plugins/**",
 			"test/**",
@@ -27,7 +42,8 @@
 			"scripts/**",
 			"docs/recipes/**",
 			"*.json",
-			"!package-lock.json"
+			"!package-lock.json",
+			"!!examples"
 		]
 	}
 }

@@ -1,6 +1,7 @@
 // The machine kinds' connectors (`hosts.ts`, target §7, §19), reached through the keeper (`reachMachine`): This
-// device's host is the server's own file system with Pi's data folder hidden, reached as the server in Pi by its kind;
-// a thing that is no machine and an id of no thing answer none; the first connector by plugin name keeps a kind.
+// device's host is the server's own file system with Pi's data and state folders hidden and the server option `home`
+// as its home, reached as the server in Pi by its kind; a thing that is no machine and an id of no thing answer none;
+// the first connector by plugin name keeps a kind.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -9,26 +10,16 @@ import {
 	BACKGROUND_CONTEXT as context,
 	contribute,
 	defineFacet,
-	NotesKind,
 	plugin,
-	ThisDevice,
 	until,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import {
-	MachineConnections,
-	MachineHosts,
-	makeThing,
-	OneThing,
-	reachMachine,
-	ServerRuntime,
-	Things,
-} from "@earendil-works/p4/v1/server";
-import { ids, testPlugin } from "@earendil-works/p4/v1/testing";
-import { within } from "../../../test/until.ts";
-import notesServer from "../../notes/server.ts";
-import thingsServer from "../../things/server.ts";
-import { BY } from "../../things/test/kind-server.ts";
+import { DocumentKind } from "@earendil-works/p4/v1/markdown-documents";
+import { makeThing, OneThing, ServerRuntime, Things } from "@earendil-works/p4/v1/server";
+import { builtInPlugin, ids, pluginFacet, testPlugin, within } from "@earendil-works/p4/v1/testing";
+import { BY } from "../../../test/things/kind-server.ts";
+import { MachineConnections, MachineHosts, reachMachine } from "../contract.server.ts";
+import { ThisDevice } from "../contract.ts";
 
 /** The environments plugin's root. */
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -40,7 +31,7 @@ const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const LATER = {
 	name: "zz-hosts",
 	facet: defineFacet((host) =>
-		contribute(host, plugin("p4.zz-hosts").id("hosts"), (self) =>
+		contribute(host, plugin("pi.zz-hosts").id("hosts"), (self) =>
 			self.contribute(MachineHosts, {
 				kind: ThisDevice.name,
 				connect: () => Promise.reject(new Error("never asked: the first by plugin name keeps the kind")),
@@ -49,9 +40,9 @@ const LATER = {
 	),
 };
 
-/** Runs `test` on the environments plugin's server facet with the things and notes plugins. */
+/** Runs `test` on the environments plugin's server facet with the things and markdown documents plugins. */
 async function withHosts(test: (t: Awaited<ReturnType<typeof testPlugin>>, pi: WorkspaceId) => Promise<void>) {
-	const stubs = [{ name: "p4.things", facet: thingsServer }, { name: "p4.notes", facet: notesServer }, LATER];
+	const stubs = [await pluginFacet(builtInPlugin("markdown-documents"), "server", context), LATER];
 	const t = await testPlugin(ROOT, { kind: "server", stubs }, context);
 	try {
 		await test(t, await (await t.host.get(Things, {}, context)).pi({}, context));
@@ -61,7 +52,7 @@ async function withHosts(test: (t: Awaited<ReturnType<typeof testPlugin>>, pi: W
 }
 
 describe("a machine's host", () => {
-	it("is the server's own file system for This device, Pi's data folder hidden", async () => {
+	it("is the server's own file system for This device, Pi's data and state folders hidden, its home the server option's", async () => {
 		await withHosts(async (t, pi) => {
 			const one = await t.host.get(OneThing, { kind: ThisDevice.name }, context);
 			const machine = await until(one.thing, (thing) => thing !== "", within("This device", context));
@@ -69,8 +60,10 @@ describe("a machine's host", () => {
 			const things = await t.host.get(Things, {}, context);
 			const keep = (await t.host.registry(MachineConnections, context)).value;
 			const host = await reachMachine(things, keep, pi, machine, context);
-			const { dataDir } = (await t.host.registry(ServerRuntime, context)).value;
-			assert.deepEqual(host?.hidden, [dataDir]);
+			const { dataDir, stateDir, home } = (await t.host.registry(ServerRuntime, context)).value;
+			assert.notEqual(stateDir, dataDir);
+			assert.deepEqual(host?.hidden, [dataDir, stateDir], "the data and state directories are hidden");
+			assert.equal(host?.home, home, "This device's home: the server option's");
 			const info = await host!.env.fileInfo(dataDir, context);
 			assert.ok(info.ok && info.value.kind === "directory");
 		});
@@ -80,13 +73,13 @@ describe("a machine's host", () => {
 		await withHosts(async (t, pi) => {
 			const things = await t.host.get(Things, {}, context);
 			const keep = (await t.host.registry(MachineConnections, context)).value;
-			const { thing: notebook } = await makeThing(
+			const { thing: document } = await makeThing(
 				things,
-				NotesKind,
-				{ workspace: pi, name: "Notes", input: {}, by: BY },
+				DocumentKind,
+				{ workspace: pi, name: "Plan", input: {}, by: BY },
 				context,
 			);
-			assert.equal(await reachMachine(things, keep, pi, notebook, context), undefined);
+			assert.equal(await reachMachine(things, keep, pi, document, context), undefined);
 			assert.equal(await reachMachine(things, keep, pi, ids.thing("no-such-thing"), context), undefined);
 		});
 	});

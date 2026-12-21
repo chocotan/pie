@@ -1,6 +1,6 @@
 // Every code-mode tool a session's agent gets, and its name (target §6, names.md): a worker with the built-in plugins'
 // worker facets and every recipe and test plugin giving the agent tools or hooks (`testHarness`, on a faux model, a
-// counter held so the harness probe's tools appear) installs every tool its plugins give with no name check reported.
+// counter held so the harness probe's tools appear, port forwards held so theirs do) installs every tool its plugins give with no name check reported.
 // The tools behind code mode are exactly the expected inventory, so a tool left out or renamed fails here, not only in
 // a report line. Each is named under a declared kind's, workspace kind's or interface's agent form (`toolOfAgent` reads
 // it back; the `Workspace` contract's for the things plugin's own extension), or, for an always-installed extension's
@@ -9,35 +9,48 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context, toolOfAgent, Workspace } from "@earendil-works/p4/v1";
-import { makeThing, Things } from "@earendil-works/p4/v1/server";
+import { BACKGROUND_CONTEXT as context, ThingKindsView, toolOfAgent, until, Workspace } from "@earendil-works/p4/v1";
+import { PortsKind } from "@earendil-works/p4/v1/ports";
+import { makeThing, OneThing, Things } from "@earendil-works/p4/v1/server";
 import {
 	owner as machineOwner,
 	TEST_MODEL_PROVIDER,
+	TEST_PLACES,
 	type TestHarness,
 	type TestServer,
 	testHarness,
 	testServer,
+	within,
 } from "@earendil-works/p4/v1/testing";
-import { ThingKindsView } from "../plugins/things/kinds-view.ts";
 import { CounterKind } from "./plugins/harness-probe/contract.ts";
-import { within } from "./until.ts";
 
 /** A plugin's folder, from `apps/p4`. */
 const folder = (path: string) => fileURLToPath(new URL(`../${path}/`, import.meta.url));
 
 /**
  * The built-in plugins whose worker facets give the agent tools, besides the base's (things, harness, sessions), and
- * the mentions plugin, whose registry the notebooks' and the tallies' mentions join.
+ * the mentions plugin, whose registry the documents' and the tallies' mentions join.
  */
 const BUILT_IN = [
 	"plugins/mentions",
-	"plugins/notes",
+	"plugins/agent-to-agent",
+	"plugins/markdown-documents",
+	"plugins/canvas",
+	"plugins/html-widgets",
 	"plugins/tools",
+	"plugins/model-tools",
+	"plugins/mcp",
 	"plugins/coding",
 	"plugins/providers",
 	"plugins/environments",
+	"plugins/docs",
 	"plugins/prompt",
+	"plugins/terminals",
+	"plugins/ports",
+	"plugins/public-address",
+	"plugins/search",
+	"plugins/context",
+	"plugins/subagents",
 ].map(folder);
 
 /**
@@ -51,33 +64,168 @@ const ADDED = [
 	"test/plugins/harness-hook-probe",
 	"test/plugins/transcript-probe",
 	"test/plugins/walk",
-].map(folder);
+]
+	.map(folder)
+	.concat(TEST_PLACES);
 
-/** Every tool behind code mode, sorted: the kinds' tools, the things plugin's lookups, the walk's gate. */
+/**
+ * Every tool behind code mode, sorted: the kinds' tools, the things plugin's lookups, the docs, the terminals, the walk's
+ * gate.
+ */
 const INVENTORY = [
 	"acme__tally__tally__add",
 	"acme__tally__tally__make",
 	"acme__tally__tally__read",
-	"p4__coding__project__make",
-	"p4__notes__notes__add",
-	"p4__notes__notes__edit",
-	"p4__notes__notes__make",
-	"p4__notes__notes__order",
-	"p4__notes__notes__read",
-	"p4__notes__notes__remove",
-	"p4__providers__model_provider__models",
-	"p4__sessions__defaults__edit",
-	"p4__sessions__defaults__make",
-	"p4__sessions__defaults__read",
-	"p4__sessions__session__make",
-	"p4__things__plain__make",
-	"p4__things__workspace__things",
-	"p4__things__workspace__workspaces",
-	"p4__tools__coding__make",
-	"p4__tools__coding__read",
-	"p4__tools__coding__switch",
 	"p4_test_harness_probe__counter__add",
 	"p4_test_harness_probe__counter__list",
+	"pi__agent_to_agent__messages__answer",
+	"pi__agent_to_agent__messages__config",
+	"pi__agent_to_agent__messages__inbox",
+	"pi__agent_to_agent__messages__list",
+	"pi__agent_to_agent__messages__make",
+	"pi__agent_to_agent__messages__send",
+	"pi__agent_to_agent__messages__stop",
+	"pi__agent_to_agent__messages__switch",
+	"pi__canvas__board__change",
+	"pi__canvas__board__draw",
+	"pi__canvas__board__erase",
+	"pi__canvas__board__make",
+	"pi__canvas__board__read",
+	"pi__canvas__board__view",
+	"pi__coding__project__make",
+	"pi__context__tools__config",
+	"pi__context__tools__configure",
+	"pi__context__tools__make",
+	"pi__context__tools__read",
+	"pi__context__tools__search",
+	"pi__context__tools__switch",
+	"pi__docs__tools__config",
+	"pi__docs__tools__list",
+	"pi__docs__tools__make",
+	"pi__docs__tools__read",
+	"pi__docs__tools__switch",
+	"pi__harness__codemode__config",
+	"pi__harness__codemode__configure",
+	"pi__harness__codemode__make",
+	"pi__harness__codemode__switch",
+	"pi__harness__places__config",
+	"pi__harness__places__make",
+	"pi__harness__places__switch",
+	"pi__html_widgets__widget__change_state",
+	"pi__html_widgets__widget__edit",
+	"pi__html_widgets__widget__errors",
+	"pi__html_widgets__widget__frames",
+	"pi__html_widgets__widget__make",
+	"pi__html_widgets__widget__read",
+	"pi__html_widgets__widget__run",
+	"pi__html_widgets__widget__state",
+	"pi__html_widgets__widget__write",
+	"pi__markdown_documents__document__edit",
+	"pi__markdown_documents__document__make",
+	"pi__markdown_documents__document__read",
+	"pi__markdown_documents__document__write",
+	"pi__mcp__files__config",
+	"pi__mcp__files__configure",
+	"pi__mcp__files__make",
+	"pi__mcp__server__ask_sign_in",
+	"pi__mcp__server__config",
+	"pi__mcp__server__configure",
+	"pi__mcp__server__make",
+	"pi__mcp__server__reconnect",
+	"pi__model_tools__tools__config",
+	"pi__model_tools__tools__make",
+	"pi__model_tools__tools__switch",
+	"pi__ports__forwards__close",
+	"pi__ports__forwards__config",
+	"pi__ports__forwards__list",
+	"pi__ports__forwards__make",
+	"pi__ports__forwards__open",
+	"pi__ports__forwards__switch",
+	"pi__prompt__agents_files__config",
+	"pi__prompt__agents_files__configure",
+	"pi__prompt__agents_files__make",
+	"pi__prompt__instructions__make",
+	"pi__prompt__instructions__read",
+	"pi__prompt__instructions__write",
+	"pi__prompt__skills__config",
+	"pi__prompt__skills__configure",
+	"pi__prompt__skills__make",
+	"pi__prompt__templates__config",
+	"pi__prompt__templates__configure",
+	"pi__prompt__templates__make",
+	"pi__providers__model_provider__config",
+	"pi__providers__model_provider__configure",
+	"pi__providers__model_provider__models",
+	"pi__public_address__address__config",
+	"pi__public_address__address__configure",
+	"pi__sessions__defaults__config",
+	"pi__sessions__defaults__configure",
+	"pi__sessions__defaults__make",
+	"pi__sessions__session__archive",
+	"pi__sessions__session__config",
+	"pi__sessions__session__configure",
+	"pi__sessions__session__make",
+	"pi__subagents__tools__answer",
+	"pi__subagents__tools__config",
+	"pi__subagents__tools__list",
+	"pi__subagents__tools__make",
+	"pi__subagents__tools__send",
+	"pi__subagents__tools__spawn",
+	"pi__subagents__tools__stop",
+	"pi__subagents__tools__switch",
+	"pi__subagents__tools__update",
+	"pi__terminals__tools__capture",
+	"pi__terminals__tools__close",
+	"pi__terminals__tools__config",
+	"pi__terminals__tools__list",
+	"pi__terminals__tools__make",
+	"pi__terminals__tools__open",
+	"pi__terminals__tools__read",
+	"pi__terminals__tools__send",
+	"pi__terminals__tools__switch",
+	"pi__test_places__place__make",
+	"pi__things__workspace__add_member",
+	"pi__things__workspace__archive",
+	"pi__things__workspace__archived",
+	"pi__things__workspace__ask",
+	"pi__things__workspace__ask_elevation",
+	"pi__things__workspace__candidates",
+	"pi__things__workspace__drop_elevation",
+	"pi__things__workspace__group",
+	"pi__things__workspace__groups",
+	"pi__things__workspace__hide",
+	"pi__things__workspace__invite",
+	"pi__things__workspace__invite_link",
+	"pi__things__workspace__invites",
+	"pi__things__workspace__make_group",
+	"pi__things__workspace__move",
+	"pi__things__workspace__open",
+	"pi__things__workspace__preview_invite",
+	"pi__things__workspace__preview_move",
+	"pi__things__workspace__preview_private",
+	"pi__things__workspace__remove",
+	"pi__things__workspace__remove_group",
+	"pi__things__workspace__remove_member",
+	"pi__things__workspace__rename",
+	"pi__things__workspace__rename_group",
+	"pi__things__workspace__request",
+	"pi__things__workspace__request_schema",
+	"pi__things__workspace__requests",
+	"pi__things__workspace__restore",
+	"pi__things__workspace__revoke_invite",
+	"pi__things__workspace__roles",
+	"pi__things__workspace__set_private",
+	"pi__things__workspace__set_role",
+	"pi__things__workspace__set_role_extra",
+	"pi__things__workspace__show_things",
+	"pi__things__workspace__things",
+	"pi__things__workspace__unset_role",
+	"pi__things__workspace__withdraw",
+	"pi__things__workspace__workspaces",
+	"pi__tools__coding__config",
+	"pi__tools__coding__configure",
+	"pi__tools__coding__make",
+	"pi__tools__coding__switch",
 	"walk__wait",
 ];
 
@@ -115,6 +263,13 @@ describe("the agent's tool names", () => {
 			return made.thing;
 		}, context);
 		await h.held(counter, (held) => held.granted.has("count"), within("the counter held", context));
+		// Port forwards, seeded in Pi: their part gives the forward tools while held with Use.
+		const ports = await until(
+			(await t.host.get(OneThing, { kind: PortsKind.name }, context)).thing,
+			(id) => id !== "",
+			within("port forwards", context),
+		);
+		await h.held(ports, (held) => held.granted.has("use"), within("port forwards held", context));
 		const harness = await h.harness(context);
 		const agent = await (await harness.durable.root(context)).agent(context);
 		const kinds = await t.host.root(async (ctx) => {

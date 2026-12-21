@@ -1,7 +1,7 @@
 // The tally kind on a session's worker: an acting kind (nothing is held for it), its tools in its kind's code-mode
 // namespace `acme__tally__tally`: `make` a tally in the session or a place with a role, `read` one's count and goal,
 // `add` to one the agents may count; each opens its tally for the call and checks its tick then (`getThingWith`). The
-// agent finds tallies with `p4__things__workspace__things`. A gate on `add`, installed with the tools: a big count
+// agent finds tallies with `pi__things__workspace__things`. A gate on `add`, installed with the tools: a big count
 // waits for a person's yes. A mentioned tally's expansion: its count and goal, read as the agents (the tally opened for
 // the call, as a tool opens it).
 import {
@@ -16,21 +16,18 @@ import {
 	WorkspaceId,
 	withTicks,
 } from "@earendil-works/p4/v1";
+import { chord, defineSignal, hook, ToolTask } from "@earendil-works/p4/v1/worker";
 import {
 	answered,
-	chord,
-	defineSignal,
 	defineTool,
 	getThingWith,
-	hook,
 	MAKER_NOTE,
 	makeAsAgents,
 	type SessionObjects,
-	ToolTask,
-	thingMention,
 	thingTools,
 	WORKSPACE_FROM,
-} from "@earendil-works/p4/v1/worker";
+} from "@earendil-works/p4/v1/worker/harness";
+import { thingMention } from "@earendil-works/p4/v1/worker/mentions";
 import { ADD_TOOL, TallyId, TallyKind } from "./contract.ts";
 import { tallyPlugin } from "./plugin.ts";
 
@@ -46,7 +43,7 @@ export default defineFacet((_host, self) => {
 	// A tally mentioned in an input: what the model reads of it, within the mention's budget (a line here).
 	thingMention(self, TallyKind, {
 		expand: async (tally) => {
-			// Read, as it is now: without it the agents may not read the tally (no id, no content).
+			// Read, as it is now: without it the agents may not read the tally (its id, no content).
 			const read = withTicks(tally, "read");
 			if (read === undefined) return { kind: "unavailable" };
 			return {

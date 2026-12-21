@@ -5,8 +5,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { byRank, rankLabel } from "@earendil-works/p4/v1/web";
-import { topItems } from "../rank.ts";
+import { byRank, prepareLabel, rankLabel, rankPreparedLabel, topItems } from "../rank.ts";
 
 describe("rankLabel", () => {
 	it("orders exact, prefix, word start, substring, in order, none", () => {
@@ -17,6 +16,19 @@ describe("rankLabel", () => {
 		const fuzzy = rankLabel("rck", "Release checklist");
 		assert.ok(fuzzy >= 1 && fuzzy <= 20, `in order: ${fuzzy}`);
 		assert.equal(rankLabel("xyz", "Release checklist"), 0);
+	});
+
+	it("scores prepared titles and queries exactly like ordinary labels", () => {
+		for (const title of ["Café release notes", "Release", "src/app.ts", "a😀xb", "Wait...", "pi"]) {
+			const label = prepareLabel(title);
+			for (const query of ["", "  ", "Release", " ReL ", "fé", "CAFE no", "rle", "...", "./pi", "src/ap", "😀b"]) {
+				assert.equal(
+					rankPreparedLabel(prepareLabel(query.trim()), label),
+					rankLabel(query, title),
+					`${query} in ${title}`,
+				);
+			}
+		}
 	});
 
 	it("scores characters closer together higher", () => {
@@ -39,6 +51,14 @@ describe("rankLabel", () => {
 		assert.equal(rankLabel("😀", "a😀b"), 50);
 		assert.equal(rankLabel("😀b", "a😀xb"), 15, "its three units over a span of four");
 		assert.equal(rankLabel("ab", "a😀b"), 10, "two units over a span of four");
+	});
+});
+
+// Astra, ERNDL-710 path completion review: at `@./pi` the agent matched the path's last name and came first.
+describe("a path-shaped query", () => {
+	it("matches only labels that are paths", () => {
+		assert.equal(rankLabel("./pi", "pi"), 0, "a name is no step of a path");
+		assert.ok(rankLabel("src/ap", "src/app.ts") > 0);
 	});
 });
 

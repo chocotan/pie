@@ -183,3 +183,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for contributo
 Pie builds on [Pi by Mario Zechner and its contributors](https://github.com/earendil-works/pi). Upstream project information is available at [pi.dev](https://pi.dev). The fork's changes are maintained in [chocotan/pie](https://github.com/chocotan/pie).
 
 Licensed under [MIT](LICENSE). The original license remains unchanged. Bundled ports retain their own notices: [rpiv-ask-user-question](packages/coding-agent/docs/third-party/rpiv-ask-user-question-LICENSE), [pi-usage (MIT)](packages/coding-agent/docs/third-party/pi-usage/NOTICE.md), [pi-background-tasks (ISC)](packages/coding-agent/docs/third-party/pi-background-tasks/NOTICE.md), and [pi-retry (MIT)](packages/coding-agent/docs/third-party/pi-retry/NOTICE.md).
+
+### Google AI Ultra plan sign-in
+
+Upstream's Google AI Ultra OAuth client is approved for Pi only. Forks must register and configure their own client; see [OAuth Providers](packages/ai/README.md#oauth-providers).

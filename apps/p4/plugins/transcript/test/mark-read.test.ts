@@ -1,21 +1,23 @@
 // Marking a session read (`mark-read.ts`) against a real server's `MyMarks`, as a person whose read mark is already
 // further (another device read further): a lower answer is done and leaves the stored mark, a newer one is stored, any
-// other refusal (a session the person isn't present in) stays a failure.
+// other refusal (a session the person isn't present in) stays a failure; a write its link took down (`unavailable`) is
+// done too, `useMarkRead` writing again once the connection is back.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
+	ChordError,
 	BACKGROUND_CONTEXT as context,
 	type EpochMs,
 	isChordError,
 	MyMarks,
 	type P4Principal,
-	ReadAt,
 	type SessionId,
 } from "@earendil-works/p4/v1";
-import { ids } from "@earendil-works/p4/v1/testing";
-import { type SessionsServer, sessionsServer } from "../../sessions/test/sessions.ts";
-import { BY } from "../../things/test/kind-server.ts";
+import { ReadAt } from "@earendil-works/p4/v1/sessions";
+import { ids, Place } from "@earendil-works/p4/v1/testing";
+import { type SessionsServer, sessionsServer } from "../../../test/sessions-server.ts";
+import { BY } from "../../../test/things/kind-server.ts";
 import { markRead } from "../mark-read.ts";
 
 let s: SessionsServer;
@@ -25,7 +27,7 @@ let leo: Extract<P4Principal, { kind: "person" }>;
 beforeEach(async () => {
 	s = await sessionsServer(context);
 	const team = await s.n.things.makeWorkspace(
-		{ kind: ids.kind("p4.things.plain"), workspace: s.n.pi, name: "Team", input: {}, by: BY },
+		{ kind: Place.name, workspace: s.n.pi, name: "Team", input: {}, by: BY },
 		context,
 	);
 	leo = await s.n.person("Leo", team);
@@ -43,6 +45,7 @@ function mark(target: SessionId, value: EpochMs): Promise<unknown> {
 	return s.n.host.root(
 		async (ctx) => {
 			const marks = await ctx.get(MyMarks, {}, { readyTimeout: 500 });
+			// `set` as a page reads it from `held.plain`: given by no tick.
 			return markRead(marks, target, value, ctx).then(
 				() => undefined,
 				(failure: unknown) => failure,
@@ -67,5 +70,10 @@ describe("marking a session read", () => {
 		assert.equal(stored(), 1500, "a newer answer is stored");
 		const failure = await mark(ids.session("no-such-session"), ids.epochMs(5));
 		assert.ok(isChordError(failure, "forbidden"), "a refusal other than markBelow stays a failure");
+	});
+
+	it("a write its link took down is done, not a failure the view would show for good", async () => {
+		const lost = { set: () => Promise.reject(new ChordError({ code: "unavailable", message: "the link closed" })) };
+		await markRead(lost, session, ids.epochMs(1500), context);
 	});
 });

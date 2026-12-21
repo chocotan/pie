@@ -1,15 +1,16 @@
-// Share's browser tests' helpers (`share.test.ts`, `share-menu.test.ts`, `share-back.test.ts`, `share-world.test.ts`): a party's role rows in
-// the store, the selectors and steps a test drives Share by (a role menu's choice, its trigger's words, Why?), and
-// whether the page fits a phone's width.
+// Share's browser tests' helpers (`share*.test.ts`, `invite-sheet.test.ts` and the Settings faces' tests): a party's
+// role rows in the store, the selectors and steps a test drives Share's rows by (a party's sheet, its Role pick, its
+// row's words, its Why line), a `PickRow`'s pick, a workspace's Settings face and a rename in place, and whether the
+// page fits a phone's width.
 
 import type { Party, PersonId, ThingOrWorkspaceId } from "@earendil-works/p4/v1";
-import { partyKey } from "../contract.ts";
-import type { PageWorld } from "./page-world.ts";
-
+import type { PageWorld } from "@earendil-works/p4/v1/testing";
+import type { Paged } from "../../../test/page-tools.ts";
+import { press } from "../../../test/page-tools.ts";
 /** `party`'s role rows, each as `<where> <role>` (`team`, `pi`, `thing`, else the id). */
 export async function rows(w: PageWorld, party: Party, names: Readonly<Record<string, string>> = {}): Promise<string> {
 	return w.store(async (store, ctx) => {
-		const all = (await store.roles.ofParty.page({ partyKey: partyKey(party) }, 50, ctx)).items;
+		const all = await store.rolesOf(party, ctx);
 		const label = (at: ThingOrWorkspaceId) => (at === w.team ? "team" : at === w.pi ? "pi" : (names[at] ?? at));
 		return all
 			.map((row) => `${label(row.at)} ${row.role}`)
@@ -25,39 +26,92 @@ export const person = (id: PersonId) => ({ kind: "person", person: id }) as cons
 export const rowOf = (target: string, key: string) =>
 	`[data-things-share="${target}"] [data-things-share-row="${key}"]`;
 
+/** The selector of party `key`'s sheet (`PartySheet`: a small modal on a desktop, a bottom sheet on a phone). */
+export const sheetOf = (key: string) => `[data-things-party-sheet="${key}"]`;
+
+/** Opens party `key`'s sheet from its row (Share's one list, scrolled to it) and waits until it has finished appearing. */
+export async function openParty(w: PageWorld, key: string): Promise<void> {
+	await press(w, `[data-things-share] [data-things-share-row="${key}"]`);
+	await w.page.browser.settled(sheetOf(key));
+}
+
+/** Closes party `key`'s sheet (Escape: Back would close a dialog under it too) and waits until it is gone. */
+export async function closeParty(w: PageWorld, key: string): Promise<void> {
+	await w.page.browser.escape();
+	await w.page.browser.wait(`document.querySelector(${JSON.stringify(sheetOf(key))}) === null`);
+}
+
 /**
- * Clicks `selector` once it is drawn for good (testing.md rule 2): its box the same over three polls, so a row drawn
- * late above it (a list's late rows, a label's final words) can't move it between the aim and the click.
+ * Picks `option` from the `PickRow` dropdown in `row` and waits
+ * until its choices are gone.
  */
-export async function press(w: PageWorld, selector: string): Promise<void> {
-	const at = JSON.stringify(selector);
-	// A wait like every other (the case timeout bounds it): true once the box read the same three polls running.
-	await w.page.browser.wait(`(() => {
-		const r = document.querySelector(${at})?.getBoundingClientRect();
-		if (r === undefined) return false;
-		const now = r.x + "," + r.y;
-		const last = window.__pressed;
-		window.__pressed = { now, same: last?.now === now ? last.same + 1 : 0 };
-		return window.__pressed.same >= 3;
-	})()`);
-	await w.page.browser.evaluate("delete window.__pressed");
-	await w.page.browser.click(selector);
+export async function pick(w: PageWorld, row: string, option: string): Promise<void> {
+	await press(w, `${row} [role="combobox"]`);
+	await press(w, `[data-open] [data-pick-option="${option}"]`);
+	await w.page.browser.wait(`document.querySelector('[role="combobox"][aria-expanded="true"]') === null`);
 }
 
-/** Picks `choice` from `key`'s role menu (a popover on a desktop, a sheet on a phone: the same hooks). */
+/**
+ * In party `key`'s sheet: a rung or `inherit` picked from its Role, `extra:<role>` toggled, or `remove` (Remove from
+ * here, Not here); then the sheet closed (a removed party's closes with its row).
+ */
 export async function choose(w: PageWorld, key: string, choice: string): Promise<void> {
-	await press(w, `[data-things-role-menu="${key}"]`);
-	await press(w, `[data-things-role-popup="${key}"] [data-things-role-choice="${choice}"]`);
-	// The menu (or the phone's sheet, with its history step back) gone before anything else is clicked.
-	await w.page.browser.wait(`document.querySelector(${JSON.stringify(`[data-things-role-popup="${key}"]`)}) === null`);
-	await w.page.browser.wait(`document.querySelector("[data-sheet-frame]") === null`);
+	await openParty(w, key);
+	if (choice === "remove") {
+		await press(w, `[data-things-party-remove="${key}"]`);
+		await w.page.browser.wait(`document.querySelector(${JSON.stringify(sheetOf(key))}) === null`);
+		return;
+	}
+	if (choice.startsWith("extra:"))
+		await press(w, `${sheetOf(key)} [data-things-party-extra="${choice.slice("extra:".length)}"]`);
+	else await pick(w, `[data-things-party-role="${key}"]`, choice);
+	await closeParty(w, key);
 }
 
-/** Waits until `key`'s role menu (or its words) reads `text`. */
+/** Waits until party `key`'s row ends with `text`: its role and where it is set ("Editor · from Global"). */
 export async function reads(w: PageWorld, key: string, text: string): Promise<void> {
 	await w.page.browser.wait(
-		`document.querySelector(${JSON.stringify(`[data-things-role-menu="${key}"]`)})?.textContent === ${JSON.stringify(text)}`,
+		`document.querySelector(${JSON.stringify(`[data-things-share-row="${key}"]`)})?.lastElementChild.textContent === ${JSON.stringify(text)}`,
 	);
+}
+
+/** Opens the invite sheet from Share (Share by link's Create link). */
+export async function openInvite(w: PageWorld): Promise<void> {
+	await press(w, "[data-things-invite-open]");
+	await w.page.browser.settled("[data-things-invite]");
+}
+
+/** Makes the link as the sheet stands and answers its secret (the URL's fragment). */
+export async function makeLink(w: PageWorld): Promise<string> {
+	await press(w, "[data-things-invite-go]");
+	await w.page.browser.wait(
+		`document.querySelector("[data-things-invite-url]")?.value.includes("/_pi-roam/invite/#")`,
+	);
+	const url = await w.page.browser.evaluate<string>(`document.querySelector("[data-things-invite-url]").value`);
+	return url.slice(url.indexOf("#") + 1);
+}
+
+/** A workspace's Settings face, drawn. */
+export const FACE = "[data-things-workspace-settings]";
+
+/** Gives the page's person Editor in Pi too (Team's parent). */
+export const inPi = (w: PageWorld) => w.role(w.party, "editor", { workspace: w.pi });
+
+/**
+ * Renames in place: the title (or a row sheet's Rename) pressed open by `open`, the field `field`'s text replaced by
+ * `name`, Enter.
+ */
+export async function renameIn(w: { readonly page: Paged }, open: string, field: string, name: string): Promise<void> {
+	await press(w, open);
+	await w.page.browser.wait(`document.activeElement?.matches(${JSON.stringify(field)}) === true`);
+	await w.page.browser.evaluate(`document.querySelector(${JSON.stringify(field)}).select()`);
+	await w.page.browser.call("Input.insertText", { text: name });
+	await w.page.browser.enter();
+}
+
+/** Whether `selector` is a row that does something when pressed (a button), not words alone. */
+export function pressable(w: PageWorld, selector: string): Promise<boolean> {
+	return w.page.browser.evaluate<boolean>(`document.querySelector(${JSON.stringify(selector)}).tagName === "BUTTON"`);
 }
 
 /** Whether the page is no wider than the viewport (nothing makes a phone zoom out or scroll sideways). */
@@ -65,15 +119,14 @@ export function fits(w: PageWorld): Promise<boolean> {
 	return w.page.browser.evaluate<boolean>("document.documentElement.scrollWidth <= window.visualViewport.width");
 }
 
-/** Why? of `key`'s row: pressed, its line's words. */
+/** The Why line of party `key`: its sheet opened, the line's words read, the sheet closed again. */
 export async function why(w: PageWorld, key: string): Promise<string> {
-	await press(w, `[data-things-why="${key}"]`);
+	await openParty(w, key);
 	const line = JSON.stringify(`[data-things-why-line="${key}"]`);
+	// The line shows once the place above it names is known.
 	await w.page.browser.wait(`document.querySelector(${line}) !== null`);
 	const words = await w.page.browser.evaluate<string>(`document.querySelector(${line}).textContent`);
-	// Closed again, so the rows below it are where they were for the next click.
-	await press(w, `[data-things-why="${key}"]`);
-	await w.page.browser.wait(`document.querySelector(${line}) === null`);
+	await closeParty(w, key);
 	return words;
 }
 
@@ -85,8 +138,8 @@ export function marksNoAccess(w: PageWorld): Promise<boolean> {
 	return w.page.browser.evaluate<boolean>(`/no access|not let in/i.test(document.body.innerText)`);
 }
 
-/** Waits for Share drawn with a Share holder's controls and its links (each moves the rows as it comes). */
+/** Waits for Share drawn with a Share holder's controls (Add access above its parties' rows, Create link below). */
 export async function holder(w: PageWorld): Promise<void> {
-	await w.shows("[data-things-share-ready] [data-things-add-people]");
-	await w.shows("[data-things-share-ready] [data-things-links]");
+	await w.shows("[data-things-share-actions] [data-things-add-people]");
+	await w.shows("[data-things-share-actions] [data-things-invite-open]");
 }
