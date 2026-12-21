@@ -15,7 +15,14 @@ import type {
 	AgentToolResult,
 	AgentToolUpdateCallback,
 } from "@earendil-works/pi-agent-core";
-import type { JsonObject, NestedToolCallRecord, NestedToolCalls, TextContent, Usage } from "@earendil-works/pi-ai";
+import type {
+	AssistantMessage,
+	JsonObject,
+	NestedToolCallRecord,
+	NestedToolCalls,
+	TextContent,
+	Usage,
+} from "@earendil-works/pi-ai";
 import { combineUsage } from "./usage-totals.ts";
 
 /**
@@ -101,6 +108,8 @@ export class NestedCallRecorder {
 }
 
 export interface NestedToolCallOptions {
+	/** Issuing child message for calls forwarded from another session. */
+	assistantMessage?: AssistantMessage;
 	/** Defaults to the calling tool's signal. */
 	signal?: AbortSignal;
 	/** Receives partial results of the nested tool, in addition to `tool_execution_update` events. */
@@ -139,6 +148,7 @@ export interface NestedToolCallHost {
 		parentToolCallId: string,
 		signal: AbortSignal | undefined,
 		onUpdate: (partialResult: AgentToolResult<unknown>) => Promise<void>,
+		assistantMessage?: AssistantMessage,
 	): Promise<AgentToolCallOutcome>;
 	emit(event: NestedToolExecutionEvent): Promise<void>;
 }
@@ -218,17 +228,23 @@ export class NestedToolCallRunner {
 		});
 		let outcome: AgentToolCallOutcome;
 		try {
-			outcome = await this.host.runToolCall(toolCall, callerId, options.signal, async (partialResult) => {
-				options.onUpdate?.(partialResult);
-				await this.host.emit({
-					type: "tool_execution_update",
-					toolCallId: toolCall.id,
-					toolName: name,
-					args: toolCall.arguments,
-					partialResult,
-					parentToolCallId: callerId,
-				});
-			});
+			outcome = await this.host.runToolCall(
+				toolCall,
+				callerId,
+				options.signal,
+				async (partialResult) => {
+					options.onUpdate?.(partialResult);
+					await this.host.emit({
+						type: "tool_execution_update",
+						toolCallId: toolCall.id,
+						toolName: name,
+						args: toolCall.arguments,
+						partialResult,
+						parentToolCallId: callerId,
+					});
+				},
+				options.assistantMessage,
+			);
 		} finally {
 			this.scopes.delete(toolCall.id);
 			release?.();

@@ -2,6 +2,7 @@
  * Extension runner - executes extensions and manages their lifecycle.
  */
 
+import { randomUUID } from "node:crypto";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import {
 	getCurrentSystemMessage,
@@ -1014,7 +1015,7 @@ export class ExtensionRunner {
 		// old values into the returned object, bypassing stale-instance checks.
 		const context = Object.defineProperties(
 			{ inputSource },
-			Object.getOwnPropertyDescriptors(this.createContext()),
+			Object.getOwnPropertyDescriptors(this.createToolContext(`command-${randomUUID()}`, undefined)),
 		) as ExtensionCommandContext;
 		context.getSystemPromptOptions = () => {
 			this.assertActive();

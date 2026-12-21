@@ -80,6 +80,13 @@ Tools:
 - `stop_subagent`: stop queued or running work, or retire a waiting Swarm member.
 - `TaskExecute`, `TaskOutput`, `TaskStop`: connect a task with an `agentType` to a delegated run.
 
+In a TUI or RPC session, start a worker directly while keeping the current conversation open. Omit the task to enter it in a prompt. Cancelling the prompt starts nothing.
+
+- `/fork-sub Check the proposed fix against the earlier test output` copies the current branch through the last complete exchange, including tool results. The history is fixed when you submit the command, even if the worker queues.
+- `/fork-sub-nohis Review src/parser.ts for empty input` starts a fresh conversation with only the new task. Include all necessary context in the task.
+
+Both commands use the native worker profile, the current project directory and the parent's permitted tools. They share files with the parent. Inspect, steer or stop the worker with `/agents`. Results return to the parent automatically. `/fork` still switches the foreground conversation to a new branch.
+
 TUI and RPC sessions default to background execution and receive completion notifications. Print and JSON invocations default to foreground execution; they cannot leave a child running after their process exits. Set `run_in_background: false` explicitly to join an Agent run. Four runs execute concurrently; additional runs queue. For native agents, the default turn limit is 30; at the limit the subagent is asked to wrap up and gets ten more turns to return a final answer before it is stopped. Native-agent provider failures are retried up to five times with 1, 2, 4, 8, and 16 second delays; the run is marked failed only after every retry fails. Errors, cancellation, or truncated output do not complete linked tasks.
 
 `Agent` and `TaskExecute` accept `timeout_seconds`, with a default of 1,800 seconds per subagent. The clock starts when the subagent leaves the queue and includes tool execution and provider retries. Set `timeout_seconds: 0` for unlimited runtime. On timeout Pie cancels the run, returns its latest available text with the timeout error, and returns a linked task to `pending`. Background runs send their usual completion notification to the parent.
@@ -105,6 +112,8 @@ Native children can call `send_parent_message({ message: "Need a decision about 
 In a saved TUI or RPC session, `/swarm <objective>` asks the main agent to coordinate named native members. Optional templates include `/swarm investigate <problem>`, `/swarm implement <change>` and `/swarm write <topic>`. The board belongs to the parent session. A new objective does not free previous names or reset wake counts. Use a new session for a separate board.
 
 `/swarm` opens Overview. `/swarm board`, `/swarm members` and `/swarm graph` open the corresponding tab. Tab and Shift+Tab switch views, `#` followed by the post number and Enter jumps to a post, and clicking a reference does the same. Left and right step through actual post numbers, End returns to live updates, and Escape closes the overlay. Replay reconstructs posts and handoffs, not past model activity or read cursors. The graph lists each sender, recipient, count and source posts. RPC shows a roster and recent-post preview. Viewing does not change cursors or invoke a model.
+
+To change a running Swarm, send the coordinator a normal message in the same session. For example, “Add a researcher to investigate caching. Post the evidence to the board and revise the plan before changing any code.” Ask the coordinator to relay scope changes to affected workers. Workers started with `/fork-sub` or `/fork-sub-nohis` report to the parent and have no board tools.
 
 `/swarm status` shows current members without starting a turn. The coordinator starts members directly with `swarm`. A plan describes the work in Overview and requires no approval. For instance, these two calls start two authors and a verifier.
 

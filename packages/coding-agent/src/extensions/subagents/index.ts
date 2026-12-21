@@ -112,12 +112,16 @@ function lastAssistantFailure(child: AgentSession, startIndex: number): string |
 	return undefined;
 }
 
-// The coordinator can fork from inside a batch. Copy only turns whose tool calls all have results.
+// A command or the coordinator may fork mid-batch. Never copy a tool call without its results.
 function settledLeaf(branch: SessionEntry[]): string | undefined {
 	const pending = new Set<string>();
 	let leaf: string | undefined;
 	for (const entry of branch) {
-		if (entry.type !== "message") continue;
+		if (entry.type !== "message") {
+			// Keep trailing context edits and compaction summaries on the copied branch.
+			if (leaf && !pending.size) leaf = entry.id;
+			continue;
+		}
 		const message = entry.message;
 		if (message.role === "assistant") {
 			pending.clear();
@@ -844,7 +848,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			args: Static<typeof agentParams>,
 			ctx: ExtensionToolContext,
 			taskId?: string,
-			creator?: SubagentRecord,
+			{ creator, command }: { creator?: SubagentRecord; command?: "fork-sub" | "fork-sub-nohis" } = {},
 		): Run => {
 			if (closing) throw new Error("Session is shutting down");
 			if (!args.prompt.trim()) throw new Error("Prompt must not be blank");
@@ -861,7 +865,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			const forkName = sourceName === "." ? undefined : sourceName || undefined;
 			if (forkName && (!swarmName || args.resume))
 				throw new Error("Only new Swarm members can fork. Omit fork for ordinary agents or resume.");
-			const fromCoordinator = forkName === "coordinator";
+			const fromCoordinator = forkName === "coordinator" || command === "fork-sub";
 			const fork =
 				forkName && !fromCoordinator ? [...records.values()].find((r) => r.swarm === forkName) : undefined;
 			if (
@@ -924,6 +928,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				(args.model?.trim() || undefined) ?? prior?.desiredModel ?? prior?.model ?? definition.model ?? fork?.model;
 			const backend = (() => {
 				if (definition.backend === "agy-acp") {
+					if (command) throw new Error(`/${command} requires a native worker profile`);
 					if (swarmName) throw new Error("Swarm members are native subagents; agy ACP is not supported");
 					if (args.max_turns !== undefined)
 						throw new Error("agy ACP does not support max_turns; use timeout_seconds");
@@ -980,7 +985,9 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 										input as Record<string, unknown>,
 										ctx.isProjectTrusted() ? { projectDir: ctx.cwd, agentDir } : undefined,
 									);
-						const outcome = await ctx.executeTool(tool.name, params, { signal, onUpdate });
+						// A slash command can be the very first input, before the parent has an assistant turn.
+						const assistantMessage = run.child?.messages.findLast((message) => message.role === "assistant");
+						const outcome = await ctx.executeTool(tool.name, params, { signal, onUpdate, assistantMessage });
 						return { ...outcome.result, isError: outcome.isError };
 					},
 				}));
@@ -1064,8 +1071,9 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				reject = no;
 			});
 			const parentPrompt = ctx.getSystemPrompt();
+			// Capture the branch at dispatch, even if all four slots are occupied.
 			const coordinatorLeaf = fromCoordinator ? settledLeaf(ctx.sessionManager.getBranch()) : undefined;
-			const inherit = !coordinatorLeaf && (args.inherit_context || fromCoordinator);
+			const inherit = !coordinatorLeaf && (args.inherit_context || forkName === "coordinator");
 			const parentHistory = inherit
 				? ctx.sessionManager
 						.getBranch()
@@ -1163,22 +1171,23 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 						const source = fork?.sessionFile ?? prior?.sessionFile;
 						if (source && (dirname(resolvePath(source)) !== resolvePath(sessionDir) || !existsSync(source)))
 							throw new Error("Swarm transcript is missing or outside this session");
+						const parentFile = ctx.sessionManager.getSessionFile();
 						const manager = coordinatorLeaf
-							? SessionManager.open(ctx.sessionManager.getSessionFile()!, sessionDir, cwd)
+							? parentFile
+								? SessionManager.open(parentFile, sessionDir, cwd)
+								: SessionManager.inMemory(cwd, undefined, ctx.sessionManager.getBranch(coordinatorLeaf))
 							: fork?.sessionFile
 								? SessionManager.forkFrom(fork.sessionFile, cwd, sessionDir)
 								: previous?.sessionFile
 									? SessionManager.open(previous.sessionFile)
-									: ctx.sessionManager.getSessionFile()
+									: parentFile
 										? SessionManager.create(
 												cwd,
 												sessionDir,
-												swarmName && inherit
-													? { parentSession: ctx.sessionManager.getSessionFile() }
-													: undefined,
+												swarmName && inherit ? { parentSession: parentFile } : undefined,
 											)
 										: SessionManager.inMemory(ctx.cwd);
-						if (coordinatorLeaf) manager.createBranchedSession(coordinatorLeaf);
+						if (coordinatorLeaf && parentFile) manager.createBranchedSession(coordinatorLeaf);
 						if (backend.kind === "agy-acp") {
 							const message: AssistantMessage = {
 								role: "assistant",
@@ -1673,7 +1682,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 						},
 						ctx,
 						undefined,
-						creator,
+						{ creator },
 					);
 				});
 				signal?.throwIfAborted();
@@ -1735,7 +1744,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				if (selected === "Stop") return stop(record.id, ctx);
 				const actor = deliveryContext;
 				if (!actor) {
-					// A restored command context has no executeTool. Use the coordinator's next permission-bound turn.
+					// After a reload, route the first recovery through the coordinator.
 					pi.sendUserMessage(
 						selected === "Recover"
 							? `Call swarm_recover for member ${member.name}. Check for prior side effects first.`
@@ -2128,6 +2137,29 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				return output(record);
 			},
 		});
+		for (const command of ["fork-sub", "fork-sub-nohis"] as const) {
+			pi.registerCommand(command, {
+				description:
+					command === "fork-sub"
+						? "Run a background subagent with the current conversation history"
+						: "Run a background subagent without conversation history",
+				async handler(args, ctx) {
+					if (ctx.mode !== "tui" && ctx.mode !== "rpc")
+						throw new Error(`/${command} requires a TUI or RPC session`);
+					const prompt = args.trim() || (await ctx.ui.input(`/${command} task`))?.trim();
+					if (!prompt) return;
+					if (prompt.length > 65536) throw new Error("Subagent task exceeds 65536 characters");
+					const description = truncateMiddle(prompt.replace(/\s+/g, " "), 400).content;
+					const run = prepare({ prompt, description, run_in_background: true }, ctx, undefined, { command });
+					start(run);
+					showWorkPanel(ctx);
+					ctx.ui.notify(
+						`Subagent ${run.record.id} ${run.started ? "started" : "queued"}. Use /agents to inspect it.`,
+						"info",
+					);
+				},
+			});
+		}
 		pi.registerCommand("agents", {
 			description: "View subagent results, stop work, or send steering",
 			handler: async (_args, ctx) => {

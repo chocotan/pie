@@ -1348,7 +1348,9 @@ pi.on("before_agent_start", (event, ctx) => {
 
 ## ExtensionCommandContext
 
-Command handlers receive `ExtensionCommandContext`, which extends `ExtensionContext` with session control methods. These are only available in commands because they can deadlock if called from event handlers.
+Command handlers receive `ExtensionCommandContext`, which extends `ExtensionToolContext` with session control methods. Session control methods are only available in commands because they can deadlock if called from event handlers.
+
+Commands have the same `ctx.tools` and `ctx.executeTool()` permission checks as tools. When forwarding a call from a child session, pass its issuing `assistantMessage` in the execution options. This lets a child use tools even when the command was the first input in the parent session. Calls carry a command-specific `parentToolCallId` and have no parent tool result in the transcript.
 
 ### ctx.getSystemPromptOptions()
 

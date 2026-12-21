@@ -19,6 +19,7 @@ import type {
 } from "@earendil-works/pi-agent-core";
 import type {
 	Api,
+	AssistantMessage,
 	AssistantMessageEvent,
 	AssistantMessageEventStream,
 	ClassifierApi,
@@ -399,6 +400,8 @@ export interface ExtensionContext {
 
 /** Options for {@link ExtensionToolContext.executeTool}. */
 export interface ExecuteToolOptions {
+	/** The issuing message when forwarding a tool call from a child session. */
+	assistantMessage?: AssistantMessage;
 	/** Defaults to the calling tool's signal. */
 	signal?: AbortSignal;
 	/** Receives partial results of the nested tool, in addition to `tool_execution_update` events. */
@@ -431,7 +434,7 @@ export interface ExtensionToolContext extends ExtensionContext {
  * Extended context for command handlers.
  * Includes session control methods only safe in user-initiated commands.
  */
-export interface ExtensionCommandContext extends ExtensionContext {
+export interface ExtensionCommandContext extends ExtensionToolContext {
 	/** Prompt origin for slash commands. Direct host invocations may omit this. */
 	readonly inputSource?: InputSource;
 	/** Get the current base system-prompt construction options. */

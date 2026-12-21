@@ -29,6 +29,7 @@
 - Subagent panel rows and completion notifications show current/max turns before elapsed time.
 - Added a floating task-details view when opening a Todo item in the TUI.
 - Added the continue watchdog as a built-in extension: after a run settles and stays idle for ten seconds it asks the model in a private forked session whether to continue or stop, then continues in the main session within a shared budget. It is off by default and enabled per session with `/lock-continue-watchdog`; `/unlock-continue-watchdog` never aborts a running continuation. See [Continue watchdog](docs/continue-watchdog.md)
+- `/fork-sub <task>` starts a background worker with the current branch's history. `/fork-sub-nohis <task>` starts with a fresh conversation. Both keep the main session active and report back through `/agents`.
 
 ### Changed
 
