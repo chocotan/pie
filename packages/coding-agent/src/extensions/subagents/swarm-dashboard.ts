@@ -4,6 +4,7 @@ import { type ThemeColor, theme } from "../../modes/interactive/theme/theme.ts";
 import { elapsed } from "./swarm-activity.ts";
 import type { SwarmPost } from "./swarm-board.ts";
 import type { SwarmPane } from "./swarm-pane.ts";
+import { briefAssignment } from "./swarm-sequence.ts";
 import type { SwarmSnapshot } from "./swarm-view.ts";
 import { workGraph } from "./swarm-work-graph.ts";
 
@@ -89,12 +90,12 @@ function team(snapshot: SwarmSnapshot, posts: readonly SwarmPost[], plan: Plan, 
 		if (post.kind === "control") continue;
 		const sender = node(post.agent);
 		if (post.kind === "brief") {
-			const match = /^@([a-z][a-z0-9-]*)\s+([\s\S]*)$/.exec(post.text);
-			if (match) {
+			const brief = briefAssignment(post);
+			if (brief) {
 				if (post.agent === "coordinator") sender.state = "assigned";
-				const child = node(match[1]);
+				const child = node(brief.name);
 				child.parent = post.agent;
-				child.assignment = plain(match[2]);
+				child.assignment = plain(brief.task);
 				child.state = "assigned";
 				child.ref = post.seq;
 			}
@@ -240,13 +241,8 @@ export function teamOverview(snapshot: SwarmSnapshot, plan: Plan, width: number)
 	return rows;
 }
 
-/** Ownership is a tree. Directed handoffs below it can cross branches or form cycles. */
-export function teamGraph(
-	snapshot: SwarmSnapshot,
-	posts: readonly SwarmPost[],
-	live: boolean,
-	width: number,
-): string[] {
+/** Keep the event order separate from the current ownership and execution state. */
+export function teamGraph(snapshot: SwarmSnapshot, posts: readonly SwarmPost[], live: boolean, width: number) {
 	const { nodes, work } = team(snapshot, posts, live ? snapshot.pane?.snapshot(posts).plan : undefined, live);
 	const rows = [
 		live ? `${theme.bold("Team")}  ${totals(nodes.values())}` : theme.bold("Recorded activity · board events only"),
@@ -294,25 +290,6 @@ export function teamGraph(
 	}
 	for (const item of nodes.values()) if (!item.parent || !nodes.has(item.parent)) draw(item, "", true, true);
 	for (const item of nodes.values()) if (!drawn.has(item.name)) draw(item, "", true, true);
-	const edges = new Map<string, SwarmPost[]>();
-	for (const post of posts) {
-		if (post.kind) continue;
-		for (const target of new Set(snapshot.targets(post))) {
-			const edge = `@${plain(post.agent)} → @${plain(target)}`;
-			const refs = edges.get(edge) ?? [];
-			refs.push(post);
-			edges.set(edge, refs);
-		}
-	}
-	rows.push("", theme.bold(`Handoffs (${edges.size})`));
-	if (!edges.size) rows.push(theme.fg("muted", "No handoffs yet"));
-	for (const edge of [...edges.keys()].sort()) {
-		const refs = edges.get(edge)!;
-		const route = `${theme.fg("accent", edge)} ×${refs.length}  ${refs.map((p) => `#${p.seq}`).join(" ")}`;
-		const space = width - visibleWidth(route) - 3;
-		const latest = plain(refs.at(-1)!.text).replace(/^@\S+\s+/, "");
-		rows.push(space >= 12 ? `${route}   ${truncateToWidth(latest, space, "…")}` : route);
-	}
 	if (work) {
 		const jobs = workGraph(work.tasks, work.items, width);
 		if (jobs.length) rows.push("", ...jobs);

@@ -338,7 +338,9 @@ describe("SwarmView", () => {
 			expect(graph).toMatch(/╭─ @worker .*● running {2}1m 10s/);
 			expect(graph).toContain("├──▶ │ T12 · 修复空格处理");
 			expect(graph).toContain("│      └──▶ │ 增加边界测试");
-			expect(graph).toContain("@test → @worker ×1  #3");
+			expect(graph).toMatch(/@coordinator\s+@worker\s+@test\s+@audit/);
+			expect(graph).toMatch(/#2\s+│\s+●─+▶\s+│\s+Assign\s+增加边界测试/);
+			expect(graph).toMatch(/#3\s+│\s+◀┄+●\s+│\s+Return\s+已添加测试/);
 			expect(graph).toContain("T13 ← T12");
 			const narrow = view.render(42).map(stripTerminalSequences);
 			expect(narrow.every((line) => visibleWidth(line) <= 42)).toBe(true);
@@ -351,16 +353,19 @@ describe("SwarmView", () => {
 		},
 	);
 
-	it("uses routed handoffs once per post, skips control and brief entries and replays a stable prefix across tabs", () => {
+	it("shows each routed post once, skips controls and replays a stable sequence across tabs", () => {
 		const { view, text, snapshot } = setup("graph");
 		const live = text();
-		expect(live).toContain("@worker → @lead ×2  #5 #9");
-		expect(live).not.toContain("@lead →");
-		expect(live.indexOf("→ @lead")).toBeLessThan(live.indexOf("→ @reviewer"));
+		expect(live).toMatch(/@worker\s+@lead\s+@reviewer/);
+		expect(live).toMatch(/#5\s+●─+▶\s+│\s+Handoff\s+#dev · earlier evidence/);
+		expect(live).toMatch(/#9\s+●─+▶─+▶\s+Handoff\s+参见 #5, final report\s+@lead ×2/);
+		expect(live.match(/Handoff/g)).toHaveLength(2);
+		expect(live).not.toContain("created channel");
 		view.handleInput("\x1b[D");
 		const replay = text();
 		expect(replay).toContain("Replay #5");
-		expect(replay).toContain("@worker → @lead ×1  #5");
+		expect(replay).toMatch(/#5\s+●─+▶\s+Handoff\s+#dev · earlier evidence/);
+		expect(replay).not.toContain("×2");
 		expect(replay).not.toContain("reviewer");
 		snapshot.posts = [...snapshot.posts, post(12, "incoming")];
 		vi.advanceTimersByTime(2000);
@@ -377,6 +382,24 @@ describe("SwarmView", () => {
 		view.handleInput("\x1b[F");
 		expect(text()).toContain("Live #12");
 		expect(text()).toContain("incoming");
+		view.dispose();
+	});
+
+	it("keeps column names visible on scroll and the selected step visible on replay", () => {
+		const { view, snapshot, text, mouse } = setup("graph", 14);
+		snapshot.posts = Array.from({ length: 24 }, (_, i) => post(i + 1, `evidence-${i + 1}`));
+		snapshot.targets = () => ["lead"];
+		expect(text()).toContain("evidence-1");
+		mouse("evidence-1", "wheel", 10);
+		expect(text()).toMatch(/@worker\s+@lead\s+Event/);
+		expect(text()).toContain("evidence-11");
+		view.handleInput("\x1b[D");
+		expect(text()).toContain("evidence-23");
+		expect(text()).not.toContain("evidence-24");
+		view.handleInput("\x1b[D");
+		const narrow = view.render(32).map(stripTerminalSequences).join("\n");
+		expect(narrow).toContain("evidence-22");
+		expect(narrow).not.toContain("evidence-23");
 		view.dispose();
 	});
 
@@ -484,8 +507,9 @@ describe("SwarmView", () => {
 		expect(mouse("#5, final")?.handled).toBe(true);
 		expect(text()).toContain("› #5 @worker");
 		mouse("Graph");
-		mouse("#5 #9");
+		mouse("#5  ");
 		expect(text()).toContain("[Board]");
+		expect(text()).toContain("› #5 @worker");
 		mouse("[‹]");
 		expect(text()).toContain("Replay #3");
 		mouse("[Live]");

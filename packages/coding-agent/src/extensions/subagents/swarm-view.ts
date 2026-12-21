@@ -25,6 +25,7 @@ import type { WorkItem } from "../work-panel.ts";
 import type { SwarmMember, SwarmPost } from "./swarm-board.ts";
 import { teamGraph, teamOverview } from "./swarm-dashboard.ts";
 import type { SwarmPane } from "./swarm-pane.ts";
+import { sequenceDiagram } from "./swarm-sequence.ts";
 
 export type SwarmTab = "overview" | "board" | "members" | "graph";
 
@@ -161,6 +162,7 @@ export class SwarmView implements Component, Focusable {
 		{ width: number; text: string; preview: string; hidden: number }
 	>();
 	private readonly foldable: PostRange[] = [];
+	private diagram?: { last: SwarmPost; width: number; header: string; rows: string[] };
 	private hoveredPost?: number;
 	private scroll: ScrollView;
 	private tab: SwarmTab;
@@ -190,6 +192,7 @@ export class SwarmView implements Component, Focusable {
 
 	invalidate(): void {
 		this.scroll.invalidate();
+		this.diagram = undefined;
 		this.input?.invalidate();
 	}
 
@@ -349,7 +352,18 @@ export class SwarmView implements Component, Focusable {
 
 	private sections(snapshot: SwarmSnapshot, posts: readonly SwarmPost[], width: number): string[] {
 		const live = this.replay === undefined;
-		if (this.tab === "graph") return teamGraph(snapshot, posts, live, width);
+		if (this.tab === "graph") {
+			const team = teamGraph(snapshot, posts, live, width);
+			const last = posts.at(-1);
+			if (!last) {
+				this.diagram = undefined;
+				return team;
+			}
+			// A board prefix is immutable. Reuse its arrows while member clocks tick.
+			if (this.diagram?.last !== last || this.diagram.width !== width)
+				this.diagram = { last, width, ...sequenceDiagram(posts, snapshot.targets, width) };
+			return [...this.diagram.rows, ...team];
+		}
 		if (this.tab === "board") {
 			return posts.map((post) => {
 				const selected = post.seq === this.selected;
@@ -443,6 +457,7 @@ export class SwarmView implements Component, Focusable {
 		this.bodyY = lines.length;
 		const capacity = Math.max(0, height - lines.length - (height >= 7 ? 2 : 1));
 		const sections = this.sections(snapshot, posts, inner);
+		const graph = this.tab === "graph" ? this.diagram : undefined;
 		if (!sections.length) sections.push(theme.fg("muted", "No posts yet"));
 		this.body.clear();
 		this.foldable.length = 0;
@@ -465,11 +480,16 @@ export class SwarmView implements Component, Focusable {
 		this.scroll.updateLayout(content.length, capacity, () => this.tui.requestRender());
 		if (this.seek) {
 			this.seek = false;
-			if (this.tab !== "board") this.scroll.scrollToStart();
+			if (graph && cutoff !== undefined) this.scroll.scrollTo(graph.rows.length - capacity);
+			else if (this.tab !== "board") this.scroll.scrollToStart();
 			else if (this.selected === undefined) this.scroll.scrollToEnd();
 			else this.scroll.scrollTo(selectedRow, { disableFollow: true });
 		}
-		this.visible = content.slice(this.scroll.scrollTop, this.scroll.scrollTop + capacity);
+		const top = this.scroll.scrollTop;
+		const visible = content.slice(top, top + capacity);
+		// While scrolling through the arrows, keep the names aligned with their columns.
+		if (graph?.header && capacity > 1 && top > 0 && top < graph.rows.length - 1) visible[0] = graph.header;
+		this.visible = visible;
 		for (let i = 0; i < capacity; i++) lines.push(frame(this.visible[i] ?? ""));
 		if (this.input) {
 			this.input.focused = this.focused;
