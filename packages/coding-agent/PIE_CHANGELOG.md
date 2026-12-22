@@ -72,6 +72,7 @@
 - Restored tool calls that never recorded a result no longer keep their spinner running; the 80ms timer re-rendered the whole transcript and pinned a CPU core in long sessions.
 - Thinking headers now end their time on the same right column as tool headers.
 - Fixed subagent turn-limit stops and their cancellation diagnostics being displayed as red execution errors, while preserving the existing abort and completion notification flow.
+- `/swarm <objective>` now runs a dedicated coordinator subagent. Its model selection, worker handoffs and retry decisions stay in its own session. The main conversation keeps its model and receives the coordinator's report.
 
 ## [0.1.1]
 

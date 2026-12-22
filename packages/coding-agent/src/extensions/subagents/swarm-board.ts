@@ -227,7 +227,10 @@ export class SwarmBoard {
 	async bindMember(name: string, agentId: string, sessionFile?: string): Promise<SwarmMember> {
 		return this.serial(async () => {
 			const member = this.requireMember(name);
-			if (member.role !== "worker" || (member.agent_id && member.agent_id !== agentId))
+			if (
+				(member.role === "coordinator" && name !== "coordinator") ||
+				(member.agent_id && member.agent_id !== agentId)
+			)
 				throw new Error(`Invalid Swarm binding: ${name}`);
 			member.agent_id = agentId;
 			if (sessionFile) member.session_file = sessionFile;

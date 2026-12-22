@@ -139,7 +139,17 @@ describe("Swarm coordinator", () => {
 			},
 		]);
 		await command("implement Build a frontend");
-		await vi.waitFor(() => expect(h.session.getLastAssistantText()).toBe("Coordinating with second"));
+		const board = await SwarmBoard.open(join(root, "swarm", h.sessionManager.getSessionId()));
+		const id = board.getMember("coordinator")!.agent_id!;
+		expect(await joinAgent(id)).toMatchObject({
+			agent: "coordinator",
+			swarm: "coordinator",
+			model: `${provider}/second`,
+			output: "Coordinating with second",
+		});
+		expect(h.session.model?.id).toBe("first");
+		expect(h.eventsOfType("agent_start")).toHaveLength(0);
+		expect(h.session.messages.map(getMessageText).join("\n")).not.toContain(modelPool);
 		expect(instructions).toContain(modelPool);
 		expect(h.settingsManager.getDefaultModel()).toBeUndefined();
 		expect((await execute("swarm_model")).details).toMatchObject({
@@ -158,7 +168,7 @@ describe("Swarm coordinator", () => {
 		expect(configured.model).toBe(`${provider}/first`);
 		expect(explicit.model).toBe(`${provider}/second`);
 		expect((await execute("Agent", { prompt: "ordinary", run_in_background: false })).details).toMatchObject({
-			model: `${provider}/second`,
+			model: `${provider}/first`,
 		});
 	});
 

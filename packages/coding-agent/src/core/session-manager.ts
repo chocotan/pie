@@ -837,6 +837,14 @@ async function buildSessionInfo(
 					name = entry.name?.trim() || undefined;
 				}
 
+				if (
+					entry.type === "custom" &&
+					entry.customType === "pie.swarm-objective" &&
+					typeof entry.data === "string"
+				) {
+					firstMessage ||= entry.data;
+					allMessages.push(entry.data);
+				}
 				if (entry.type !== "message") continue;
 				messageCount++;
 
@@ -1188,14 +1196,16 @@ export class SessionManager {
 	}
 
 	/**
-	 * A new session file is created only once the session contains a user or assistant message.
+	 * A submitted Swarm objective starts a conversation in a child session, so it also needs a durable parent.
 	 * Setup entries alone (model, thinking level, system prompt) stay in memory so opening and
 	 * closing pi without chatting leaves no file behind. Starting at the user message (not the
 	 * first assistant reply) keeps the prompt on disk if the first turn never completes (#10000).
 	 */
 	private _hasConversation(): boolean {
 		return this.fileEntries.some(
-			(e) => e.type === "message" && (e.message.role === "user" || e.message.role === "assistant"),
+			(e) =>
+				(e.type === "message" && (e.message.role === "user" || e.message.role === "assistant")) ||
+				(e.type === "custom" && e.customType === "pie.swarm-objective"),
 		);
 	}
 
