@@ -709,15 +709,16 @@ export class SettingsSelectorComponent extends Container {
 			{
 				id: "swarm-coordinator-model",
 				label: "Swarm coordinator model",
-				description: "Model for the dedicated coordinator subagent. The main conversation keeps its own model.",
+				description:
+					"Model used by the coordinator when a Swarm objective starts; otherwise the session model is kept",
 				currentValue: config.swarmCoordinatorModel ?? "session model",
 				submenu: modelSubmenu(
 					"Swarm Coordinator Model",
-					"Choose the model for a new coordinator subagent",
+					"Select the model used when a Swarm objective starts",
 					{
 						value: "session model",
 						label: "Session model",
-						description: "Start the coordinator with the main session's current model",
+						description: "Use the active main-session model when a Swarm objective starts",
 					},
 					callbacks.onSwarmCoordinatorModelChange,
 				),

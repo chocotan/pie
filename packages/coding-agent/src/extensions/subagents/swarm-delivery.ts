@@ -84,7 +84,7 @@ export async function finishSwarm(
 	let verifier = false;
 	for (const member of board.listMembers()) {
 		const record = member.agent_id ? controls.records.get(member.agent_id) : undefined;
-		if (member.role === "coordinator" || !record || record.agent === "narrator") continue;
+		if (!record || record.agent === "narrator") continue;
 		if (record.status === "queued" || record.status === "running") pending.push(member.name);
 		if ((member.joined_seq ?? 0) < first - 1 && member.last_post_seq < first && (record.activationSeq ?? 0) < first)
 			continue;

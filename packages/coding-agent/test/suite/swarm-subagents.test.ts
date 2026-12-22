@@ -79,36 +79,12 @@ describe("Swarm subagent lifecycle", () => {
 		const command = runner.getCommand("swarm")!;
 		harness.setResponses([fauxAssistantMessage("Coordinating")]);
 		await command.handler("Verify pagination", runner.createCommandContext());
-		const directory = join(agentDir, "swarm", harness.sessionManager.getSessionId());
-		const agent_id = (await SwarmBoard.open(directory)).getMember("coordinator")!.agent_id!;
-		const joinLead = () => execute("get_subagent_result", { agent_id, wait: true });
-		expect((await joinLead()).details).toMatchObject({
-			agent: "coordinator",
-			swarm: "coordinator",
-			output: "Coordinating",
-			status: "completed",
-		});
-		const lead = currentRecord(agent_id);
-		const transcript = SessionManager.open(lead.sessionFile!);
-		expect(transcript.getHeader()?.parentSession).toBe(harness.sessionManager.getSessionFile());
-		expect(transcript.buildSessionContext().messages.map(getMessageText).join("\n")).toContain("Verify pagination");
-		expect(harness.session.messages.map(getMessageText).join("\n")).not.toContain("swarm_status");
-		expect(
-			harness.session.messages.filter((m) => m.role === "custom" && m.customType === "pie.swarm-report"),
-		).toHaveLength(1);
-		expect((await SwarmBoard.open(directory)).head).toBe(0);
+		await vi.waitFor(() => expect(harness.session.getLastAssistantText()).toBe("Coordinating"));
+		const request = harness.session.messages.find((entry) => entry.role === "user");
+		expect(getMessageText(request)).toContain("Verify pagination");
+		expect(getMessageText(request)).toContain("swarm_status");
 		await command.handler("board", runner.createCommandContext());
-		expect(harness.eventsOfType("agent_start")).toHaveLength(0);
-		harness.setResponses([fauxAssistantMessage("Continuing")]);
-		await command.handler("Include the last page", runner.createCommandContext());
-		expect((await joinLead()).details).toMatchObject({
-			id: agent_id,
-			sessionFile: lead.sessionFile,
-			output: "Continuing",
-		});
-		expect(SessionManager.open(harness.sessionManager.getSessionFile()!).getSessionId()).toBe(
-			harness.sessionManager.getSessionId(),
-		);
+		expect(harness.eventsOfType("agent_start")).toHaveLength(1);
 	});
 
 	it("releases all four slots while parked and coalesces a duplicate broadcast", async () => {
