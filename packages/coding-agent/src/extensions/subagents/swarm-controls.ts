@@ -17,7 +17,6 @@ import { sessionWorkItems } from "../work-panel.ts";
 import type { SubagentRecord } from "./index.ts";
 import { recordActivity } from "./swarm-activity.ts";
 import type { SwarmBoard, SwarmPost } from "./swarm-board.ts";
-import type { SwarmBudget } from "./swarm-budget.ts";
 import { finishSwarm, SwarmReview } from "./swarm-delivery.ts";
 import { resolveAgentModel, swarmPreferences, waitingForModel } from "./swarm-models.ts";
 import { SwarmPane } from "./swarm-pane.ts";
@@ -86,7 +85,6 @@ export interface Controls {
 		channel?: string,
 		delivery?: { verification?: SwarmPost["verification"]; expectedHead?: number },
 	): Promise<{ post: SwarmPost; head: number; duplicate: boolean; pending: string[]; undelivered: string[] }>;
-	budget(): SwarmBudget;
 	objective(): string | undefined;
 	begin(objective: string): void;
 	records: Map<string, SubagentRecord>;
@@ -410,7 +408,7 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 	});
 	pi.registerCommand("swarm", {
 		description:
-			"Swarm <objective> | overview | board | members | graph | status | triage [member] | budget | monitor | stop [member]",
+			"Swarm <objective> | overview | board | members | graph | status | triage [member] | monitor | stop [member]",
 		async handler(args, ctx) {
 			const [command, ...rest] = args.trim().split(/\s+/);
 			const board = await controls.board(ctx);
@@ -434,12 +432,9 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 				ctx.ui.notify(`Stopped: ${names.join(", ") || "none"}. Workspaces retained.`, "info");
 				return;
 			}
+			// Do not turn an obsolete settings command into a new model prompt.
 			if (command === "budget") {
-				if (rest.length) {
-					if (ctx.inputSource === "extension") throw new Error("Only a user can change the Swarm budget");
-					controls.budget().configure(rest);
-				}
-				ctx.ui.notify(JSON.stringify(controls.budget().summary), "info");
+				ctx.ui.notify("Swarm wakeups and broadcasts are unlimited.", "info");
 				return;
 			}
 			if (command === "monitor") {
@@ -486,7 +481,6 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 				return { tasks, items: sessionWorkItems(ctx.sessionManager) };
 			};
 			const snapshot = () => {
-				const { limits, wakes } = controls.budget().summary;
 				return {
 					pane,
 					work,
@@ -496,7 +490,6 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 					),
 					objective: controls.objective(),
 					targets: board.targets.bind(board),
-					budget: `${wakes}/${limits.wakes} wakes · ${limits.burst} per member in 3 min · @all every ${limits.broadcastSeconds}s`,
 				};
 			};
 			if (ctx.mode === "tui" && ctx.hasUI) {
@@ -511,7 +504,7 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 			const posts = board
 				.recent(20)
 				.map((post) => `#${post.seq} ${post.agent}: ${truncateMiddle(post.text, 500).content}`);
-			ctx.ui.notify([state.budget, ...members, ...posts].join("\n"), "info");
+			ctx.ui.notify([...members, ...posts].join("\n"), "info");
 		},
 	});
 }

@@ -35,13 +35,12 @@ async function setup() {
 		undefined,
 		undefined,
 		"main",
-		undefined,
 		{ verification },
 	);
 	await board.append("coordinator", "[done] Patch shipped");
 	const view = new SwarmView(
 		{ terminal: { rows: 50 }, requestRender: vi.fn() } as unknown as TUI,
-		() => ({ posts: board.allPosts(), members: board.listMembers(), targets: (p) => board.targets(p), budget: "" }),
+		() => ({ posts: board.allPosts(), members: board.listMembers(), targets: (p) => board.targets(p) }),
 		vi.fn(),
 		"graph",
 	);
@@ -136,7 +135,7 @@ describe("Swarm Graph sequence", () => {
 		await board.append("builder", "@all 复查\\@helper");
 		await board.append("helper", "@builder 收到");
 		await board.append("builder", "记录\x1b]52;c;hidden\x07\x1b[2J进展");
-		await board.append("verifier", "@coordinator [fail]", undefined, undefined, "main", undefined, {
+		await board.append("verifier", "@coordinator [fail]", undefined, undefined, "main", {
 			verification: {
 				target: "builder",
 				workspace: "/private/checkout",
@@ -193,6 +192,54 @@ describe("Swarm Graph sequence", () => {
 		expect(render()).not.toContain("Cases ready");
 		view.handleInput("\x1b[F");
 		expectSequence(render(), 6);
+	});
+
+	it("pages crowded lanes while keeping the coordinator, time axis and off-page handoffs", async () => {
+		const { view, render, board } = await setup();
+		for (let i = 1; i <= 9; i++) {
+			await board.ensureMember(`team-${i}`, "worker", "coordinator");
+			await board.append("coordinator", `@team-${i} 检查组件 ${i}`, undefined, `team-${i}`);
+		}
+		await board.append("team-9", "@builder 交回");
+		await board.append("team-8", "@team-9 复核");
+		const first = render(80);
+		expect(first).toContain("Members 1/4");
+		expect(first).toMatch(/@coordinator.*@builder.*@helper.*@verifier.*….*Event/);
+		expect(first).toMatch(/#16\s+│.*◀.*●\s+Handoff\s+@team-9 {2}交回/);
+		expect(first).toMatch(/#17\s+@team-8 → @team-9\s+Handoff\s+复核/);
+		view.handleInput("\x1b[1;5D");
+		const last = render(80);
+		expect(last).toContain("Members 4/4");
+		expect(last).toMatch(/@coordinator.*@team-7.*@team-8.*@team-9.*Event/);
+		expect(last).toMatch(/#17\s+│.*●─+▶.*Handoff\s+复核/);
+		for (const text of [first, last]) {
+			expect(text.split("\n").filter((row) => row.startsWith("│#"))).toHaveLength(17);
+			expect(text.split("\n").every((row) => visibleWidth(row) <= 80)).toBe(true);
+		}
+		const x = visibleWidth(last.split("\n")[2].split("[▶]")[0]) + 1;
+		expect(
+			view.handleMouse({
+				type: "click",
+				button: "left",
+				x,
+				y: 2,
+				screenX: x,
+				screenY: 2,
+				width: 80,
+				height: 50,
+				ctrl: false,
+				alt: false,
+				shift: false,
+			}),
+		).toMatchObject({ handled: true });
+		expect(render(80)).toContain("Members 1/4");
+		view.handleInput("\x1b[1;5C");
+		expect(render(80)).toContain("Members 2/4");
+		view.handleInput("\x1b[D");
+		expect(render(80)).toContain("Replay #16");
+		expect(render(80)).not.toContain("复核");
+		expect(render(200)).not.toMatch(/Members \d+\//);
+		expect(render(42)).toContain("@team-9 → @builder");
 	});
 
 	it("names the actual recipients on narrow screens, including the verification report", async () => {

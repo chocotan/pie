@@ -27,7 +27,6 @@ const post = (seq: number, text: string, agent = "worker"): SwarmPost => ({
 function setup(initial?: SwarmTab, rows = 25) {
 	const snapshot: SwarmSnapshot = {
 		objective: "Check parser",
-		budget: "3/5 turns",
 		posts: [
 			{ ...post(1, "prepare", "lead"), kind: "brief" },
 			{ ...post(3, "created channel", "lead"), kind: "control", channel: "dev" },
@@ -104,7 +103,7 @@ describe("SwarmView", () => {
 		expect(requestRender).toHaveBeenCalledOnce();
 		expect(text()).toContain("[Overview]");
 		expect(text()).toContain("Check parser");
-		expect(text()).toContain("3/5 turns");
+		expect(text()).not.toContain("Wake limits");
 		expect(text()).toContain("ctrl+q close");
 		view.handleInput("n");
 		expect(text()).toContain("[Board]");
@@ -370,7 +369,7 @@ describe("SwarmView", () => {
 		vi.advanceTimersByTime(2000);
 		expect(text()).toBe(replay);
 		view.handleInput("\t");
-		expect(text()).not.toContain("3/5 turns");
+		expect(text()).not.toContain("Check parser");
 		view.handleInput("\t");
 		expect(text()).not.toContain("final report");
 		view.handleInput("\x1b[D");

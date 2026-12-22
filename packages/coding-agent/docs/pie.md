@@ -109,13 +109,13 @@ Native children can call `send_parent_message({ message: "Need a decision about 
 
 ### Swarm
 
-In a saved TUI or RPC session, `/swarm <objective>` asks the main agent to coordinate named native members. Optional templates include `/swarm investigate <problem>`, `/swarm implement <change>` and `/swarm write <topic>`. The board belongs to the parent session. A new objective does not free previous names or reset wake counts. Use a new session for a separate board.
+In a saved TUI or RPC session, `/swarm <objective>` asks the main agent to coordinate named native members. Optional templates include `/swarm investigate <problem>`, `/swarm implement <change>` and `/swarm write <topic>`. The board belongs to the parent session. A new objective does not free previous names. Use a new session for a separate board.
 
 The main conversation shows who assigned each brief, handed off work, changed the plan or model, verified a result, paused, stopped or finished. Each Swarm row includes a short summary and a post number when available. Click its heading to expand. Waiting and completion rows list files changed by successful `edit` and `write` calls during that activation. Shell-only changes are visible when workers report them. Display entries are saved with the conversation and never request a model turn or add text to model context. Addressed posts still wake recipients as usual.
 
 `/swarm` opens Board, a list of posts. `/swarm overview` puts the goal, session task progress and assignments first. Each member shows its current task, state, elapsed time, active tool and latest board reference when available. Elapsed time covers the current activation, excludes queued time and freezes on settlement. A linked task supplies the title, followed by the outcome plan or the original brief as fallbacks. `/swarm graph` shows assignments, handoffs and returns together in board order. Read down the member columns. Each row starts with the clickable post number. A dot marks the sender and arrowheads point to the addressed members. Dashed arrows show direct returns to the coordinator, the assigning member or a peer who previously handed work over. A return describes the direction of a message and does not imply acceptance. `Verified` and `Rejected` identify verifier reports. On narrow screens each step names its sender and recipients inline.
 
-Graph shows only the sequence. Use `/swarm overview` for task dependencies, executors and background jobs. `T2 ← T1` means T2 depends on T1. Independent agents and shell jobs appear under Unbound. Only the active session's jobs are shown.
+Graph shows only the sequence. When the participants exceed the available width, click `[◀]` or `[▶]` beside the member page number, or press Alt+Left / Alt+Right or Ctrl+Left / Ctrl+Right. Each page keeps the coordinator column when present and shows the same posts in the same order. The `…` column represents off-page members. The summary identifies the off-page endpoint, and a route with both ends off-page appears as text. Click the post number to see the full message. Plain Left and Right still control replay. Use `/swarm overview` for task dependencies, executors and background jobs. `T2 ← T1` means T2 depends on T1. Independent agents and shell jobs appear under Unbound. Only the active session's jobs are shown.
 
 `/swarm board`, `/swarm members`, `/swarm overview` and `/swarm graph` open the corresponding tab. Board previews up to five wrapped lines of each post below its heading. Click a long post to expand or collapse it. The tool expansion shortcut (Ctrl+O by default) toggles the selected long post or the first visible one. Clicking a post reference still jumps to that post.
 
@@ -175,9 +175,9 @@ A successful finish posts `[done]` to the board. A coordinator posting `[done]` 
 
 `swarm` action `plan` writes `plan.json` with a goal and one to six outcome groups. The optional narrator can only inspect the board, wait and publish a cited `view.json` through action `view`. Both files are limited to 64 KiB. The terminal displays local screenshot paths and captions from `Screenshot: <absolute path> | <caption>` lines under `artifacts/<member>/` in the board directory. It does not execute HTML or fetch images.
 
-#### Wake limits and monitoring
+#### Monitoring
 
-`/swarm budget` shows wake and broadcast limits only. `/swarm budget 64 8 60` sets the defaults of 64 wakes, 8 per recipient in three minutes and 60 seconds between `@all` broadcasts. Changing limits does not reset counters. A wake counts when admitted. Initial coordinator assignments do not count. Helper assignments count against the creator to limit repeated delegation. Swarm ignores token counters and limits in old sessions.
+Swarm imposes no cumulative or per-member wake limit and no cooldown on `@all`. Old session counters are ignored. Repeated request IDs still deduplicate posts.
 
 `/swarm monitor on` and `/swarm monitor off` control the local monitor. Every three minutes it checks for stalled handoffs while the coordinator and workers are idle. It addresses one member per warning and escalates an unanswered reminder to the coordinator. It retries every three quiet checks up to three times and sleeps after five quiet checks outside an active reminder sequence. A coordinator `[done]` or `[blocked]` stops monitoring until another brief or `[task]`. Checks use no model. Delivering a warning can wake its recipient.
 

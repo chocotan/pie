@@ -37,7 +37,6 @@ import {
 	SWARM_ACTIVITY,
 } from "./swarm-activity.ts";
 import { parseMentions, SwarmBoard, type SwarmPost } from "./swarm-board.ts";
-import { SWARM_BUDGET_ENTRY, SwarmBudget } from "./swarm-budget.ts";
 import {
 	type Controls,
 	registerSwarmControls,
@@ -261,7 +260,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 		let timer: ReturnType<typeof setInterval> | undefined;
 		let swarmPromise: Promise<SwarmBoard> | undefined;
 		let deliveryContext: ExtensionToolContext | undefined;
-		let budget: SwarmBudget;
 		let monitor: SwarmMonitor | undefined;
 		let monitorEnabled = true;
 		let objective: string | undefined;
@@ -331,7 +329,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			const member = board.getMember(name);
 			if (closing || stoppingSwarm || !member || member.killed) return "undelivered";
 			if (name === "coordinator") {
-				budget.wake(name);
 				if (member.wait_since !== undefined) await board.clearWait(name);
 				if (closing || stoppingSwarm) return "undelivered";
 				pi.sendMessage(
@@ -352,7 +349,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			if (record.status === "running") {
 				const run = runs.get(record.id);
 				if (member.wait_since !== undefined || !run?.child?.isStreaming) return "pending";
-				budget.wake(name);
 				await run.child.steer(swarmMessage(post), undefined, { source: "extension" });
 				await board.markNudged(name, post.seq);
 				return "queued";
@@ -366,7 +362,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				return "undelivered";
 			// Claim the stable ID synchronously. A racing post sees a queued run, not a second sleeper.
 			const next = prepare({ prompt: swarmMessage(post), resume: record.id, run_in_background: true }, actor);
-			budget.wake(name);
 			start(next);
 			return "queued";
 		};
@@ -382,15 +377,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			const board = await boardFor(actor);
 			if (stoppingSwarm || closing || current !== generation) throw new Error("Swarm is stopping");
 			deliveryContext = actor;
-			const { post, duplicate } = await board.append(
-				agent,
-				text,
-				requestId,
-				undefined,
-				channel,
-				() => budget.broadcast(),
-				delivery,
-			);
+			const { post, duplicate } = await board.append(agent, text, requestId, undefined, channel, delivery);
 			if (current !== generation || closing || stoppingSwarm)
 				throw new Error(`Swarm stopped after posting #${post.seq}`);
 			if (!duplicate && agent !== "monitor") activity();
@@ -517,7 +504,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 							members: swarmMembers(board, records),
 							model_pool: name === "coordinator" ? swarmPreferences(pi).modelPool : undefined,
 							channels: board.channels(),
-							budget: budget.summary,
 							monitor: monitor?.running,
 							objective,
 						});
@@ -832,7 +818,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			monitor = undefined;
 			monitorEnabled = true;
 			objective = undefined;
-			budget = new SwarmBudget(ctx.sessionManager, (state) => pi.appendEntry(SWARM_BUDGET_ENTRY, state));
 			swarmPromise = undefined;
 			records.clear();
 			transcripts.clear();
@@ -1096,7 +1081,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 							throw new Error("Subagent is no longer active");
 						if (!args.message.trim()) throw new Error("Parent message must not be blank");
 						if (record.swarm) {
-							budget.wake("coordinator");
 							recordActivity(pi, {
 								action: "handoff",
 								actor: record.swarm,
@@ -1545,7 +1529,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 								failure = `Swarm has unread post #${nudge.seq}; resume to inspect it`;
 								break;
 							}
-							budget.wake(record.swarm);
 							await swarmBoard.clearWait(record.swarm);
 							prompt = `Stop hook blocked termination: ${swarmMessage(nudge)}`;
 							retries = 0;
@@ -1749,7 +1732,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				if (member?.killed) throw new Error(`Cannot resume killed Swarm member ${name}. Use a new name.`);
 				if (member?.agent_id !== id || member.session_file !== sessionFile)
 					throw new Error(`Swarm identity is not active: ${name}`);
-				budget.wake(name);
 			} else {
 				const { created } = await board.ensureMember(name, "worker", actor);
 				if (!created) throw new Error(`Swarm member name is already used: ${name}`);
@@ -1790,7 +1772,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				if (waitingForModel(record)) await controls.recover(ctx, board, record.swarm);
 				else if (desired !== record.model) runs.get(record.id)?.modelChange?.interrupt();
 			},
-			budget: () => budget,
 			objective: () => objective,
 			begin(text) {
 				if (objective !== text) recordActivity(pi, { action: "objective", actor: "coordinator", text });
@@ -1836,8 +1817,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 					);
 				});
 				signal?.throwIfAborted();
-				// A helper can create helpers too. Reserve the whole batch before publishing any briefs.
-				if (creator) budget.wake(actor, batch.length);
 				for (const run of batch) await admit(run, ctx, signal, actor, channels);
 				return batch.map((run) => {
 					const { swarm: name, id, model, workspaceMode } = start(run).record;

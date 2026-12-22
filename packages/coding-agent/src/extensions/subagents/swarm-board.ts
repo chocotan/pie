@@ -266,7 +266,6 @@ export class SwarmBoard {
 		requestId: string = randomUUID(),
 		briefFor?: string,
 		channel?: string,
-		reserveBroadcast?: () => void,
 		delivery?: { verification?: SwarmPost["verification"]; expectedHead?: number },
 	): Promise<{ post: SwarmPost; duplicate: boolean }> {
 		return this.serial(async () => {
@@ -299,7 +298,7 @@ export class SwarmBoard {
 				...(recipient ? { kind: "brief" as const } : {}),
 				...(delivery?.verification && { verification: delivery.verification }),
 			};
-			await this.commit(post, reserveBroadcast);
+			await this.commit(post);
 			if (recipient) {
 				// Only the assignment is delivered by the initial prompt, not racing handoffs.
 				const start = Math.max(recipient.last_read_seq, recipient.joined_seq ?? 0);
@@ -522,11 +521,9 @@ export class SwarmBoard {
 		else if (this.members[post.agent]) this.members[post.agent].last_post_seq = post.seq;
 	}
 
-	private async commit(post: SwarmPost, reserveBroadcast?: () => void): Promise<void> {
+	private async commit(post: SwarmPost): Promise<void> {
 		if (!Number.isSafeInteger(post.seq)) throw new Error("Swarm board sequence exhausted");
 		const route = this.route(post);
-		// A rejected route or repeated request must not consume the broadcast cooldown.
-		if (reserveBroadcast && parseMentions(post.text).includes("all")) reserveBroadcast();
 		const line = `${JSON.stringify(post)}\n`;
 		const handle = await fs.open(join(this.directory, "board.jsonl"), "a", 0o600);
 		try {

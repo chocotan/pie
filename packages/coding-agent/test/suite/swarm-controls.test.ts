@@ -460,56 +460,39 @@ describe("Swarm coordinator", () => {
 		expect((await execute("swarm_recover")).details).toMatchObject({ recovered: [] });
 	});
 
-	it("limits broadcasts and wakeups across reload and preserves blocked posts for recovery", async () => {
-		h.setResponses([wait(1), read(), wait(2)]);
-		await command("budget 1 1 60");
-		const member = await agent("a");
-		const broadcast = { text: "@all sample", request_id: "one" };
-		const copies = await Promise.all([execute("post_message", broadcast), execute("post_message", broadcast)]);
-		expect(copies.map((copy) => JSON.parse(getMessageText(copy)).duplicate)).toEqual([false, true]);
-		await joinAgent(member.id);
-		await reload();
-		expect((await execute("post_message", broadcast)).details).toMatchObject({ duplicate: true });
-		await expect(execute("post_message", { text: "@all again" })).rejects.toThrow(/cooldown/);
-		expect((await execute("post_message", { text: "@a review" })).details).toMatchObject({
-			head: 3,
-			undelivered: ["a"],
-		});
-		expect((await execute("swarm_status")).details).toMatchObject({
-			budget: { wakes: 1, limits: { wakes: 1, burst: 1, broadcastSeconds: 60 } },
-		});
-		expect((await joinAgent(member.id)).status).toBe("waiting");
-	});
-
-	it("ignores exhausted token counters from saved sessions and writes only wake limits", async () => {
+	it("ignores exhausted legacy counters and permits repeated direct and broadcast wakes after reload", async () => {
 		h.sessionManager.appendCustomEntry("pie.swarm-budget", {
 			limits: { wakes: 64, burst: 8, tokens: 2_000_000, broadcastSeconds: 60 },
-			wakes: 11,
+			wakes: 64,
 			tokens: 2_050_864,
-			recent: [],
+			broadcastAt: Date.now(),
+			recent: Array.from({ length: 8 }, () => ({ member: "a", time: Date.now() })),
 		});
 		await reload();
-		h.setResponses([wait(1), read(), wait(2), wait(3)]);
-		const first = await agent("first");
-		expect(first.status).toBe("waiting");
-		await execute("post_message", { text: "@first continue" });
-		expect((await joinAgent(first.id)).status).toBe("waiting");
-		expect((await agent("second")).status).toBe("waiting");
-		const limits = { wakes: 64, burst: 8, broadcastSeconds: 60 };
-		expect(JSON.parse(getMessageText(await execute("swarm_status"))).budget).toEqual({ limits, wakes: 12 });
-		const entries = h.sessionManager
-			.getEntries()
-			.filter((e) => e.type === "custom" && e.customType === "pie.swarm-budget");
-		expect(entries).toHaveLength(2);
-		const latest = entries.at(-1);
-		expect(latest?.type === "custom" && latest.data).toEqual({
-			limits,
-			wakes: 12,
-			recent: [{ member: "first", time: expect.any(Number) }],
-		});
+		h.setResponses([wait(1)]);
+		const member = await agent("a");
+		for (let seq = 2; seq <= 67; seq++) {
+			h.setResponses([read(), wait(seq)]);
+			const post = { text: seq < 4 ? "@all review" : "@a check", request_id: `post-${seq}` };
+			expect((await execute("post_message", post)).details).toMatchObject({
+				head: seq,
+				undelivered: [],
+				duplicate: false,
+			});
+			expect(await joinAgent(member.id)).toMatchObject({ status: "waiting", id: member.id });
+			if (seq === 2) {
+				await reload();
+				expect((await execute("post_message", post)).details).toMatchObject({ head: seq, duplicate: true });
+			}
+		}
+		expect((await execute("swarm_status")).details).not.toHaveProperty("budget");
+		expect(
+			h.sessionManager.getEntries().filter((e) => e.type === "custom" && e.customType === "pie.swarm-budget"),
+		).toHaveLength(1);
 		expect(h.sessionManager.getEntries().some((e) => e.type === "usage")).toBe(false);
-		await command("budget");
-		expect(notify.mock.lastCall?.[0]).not.toMatch(/tokens|cost/i);
+		await command("budget 1 1 60");
+		expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("unlimited"), "info");
+		expect(h.eventsOfType("agent_start")).toHaveLength(0);
 	});
 
 	it("retires waiting and active members but leaves the independent worker running", async () => {

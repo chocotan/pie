@@ -11,7 +11,7 @@
 
 - Native subagents can send a progress report or question to the main session with `send_parent_message` before finishing.
 - `/swarm <objective>` coordinates named native agents with channel-aware handoffs, saved sessions, read-only verification, model changes, forks, dependent tasks and optional Git worktrees or independent clones. Waiting releases execution slots without model polling.
-- Swarm adds wake limits, broadcast cooldowns, deterministic stall checks, explicit recovery and group stop. The TUI shows Overview, Board, Members and Graph with post links and timeline replay.
+- Swarm supports unlimited wakeups and broadcasts, deterministic stall checks, explicit recovery and group stop. The TUI shows Overview, Board, Members and Graph with post links and timeline replay.
 - Swarm ships six guides, a unified `swarm` tool, numbered groups, cross-channel handoffs, direct helpers, outcome plans and an optional narrator. Teams start directly.
 - `swarm_finish` checks verifier reports against current Git workspace contents. `/swarm status` and `/swarm triage [member]` show progress and offer targeted intervention after missed handoffs or repeated tool failures.
 - Built-in `agy` subagent type and `backend: agy-acp` profiles, connecting `agy acp` with streamed text/thinking, permission dialogs, saved sessions, task tracking, cancellation, and timeouts.
@@ -49,7 +49,7 @@
 - The right-hand floating widget stack hides automatically when its width exceeds 60% or its full height exceeds 50% of the terminal. It returns when space permits, preserving manually closed panels; detail overlays and other dialogs are unaffected.
 - Background task and subagent completion notifications now show compact, expandable status summaries instead of transport type names and raw JSON.
 - Background task and subagent completion notifications now steer active runs so the parent can adapt its next step, and `steeringMode` defaults to `all` so simultaneous steering messages are delivered in one model request.
-- `/swarm graph` now draws assignments, handoffs, returns and verification reports in one chronological diagram with clickable post numbers and a compact layout for narrow terminals.
+- `/swarm graph` draws assignments, handoffs, returns and verification reports in one chronological diagram. Crowded teams can page through member columns while keeping the coordinator and timeline visible. Narrow terminals show text routes.
 - `/swarm` now opens the Board post list by default. `/swarm overview`, `/swarm members` and `/swarm graph` remain available as explicit views.
 
 ### Fixed

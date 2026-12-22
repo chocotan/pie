@@ -46,7 +46,6 @@ export interface SwarmSnapshot {
 		taskId?: string;
 	})[];
 	targets: (post: SwarmPost) => readonly string[];
-	budget: string;
 	objective?: string;
 	pane?: SwarmPane;
 	work?: () => { tasks: readonly TaskRecord[]; items: readonly WorkItem[] };
@@ -55,7 +54,7 @@ export interface SwarmSnapshot {
 const tabs: SwarmTab[] = ["overview", "board", "members", "graph"];
 const previewLines = 5;
 type PostRange = { seq: number; start: number; end: number };
-type Action = SwarmTab | "close" | "back" | "forward" | "live" | "jump";
+type Action = SwarmTab | "close" | "back" | "forward" | "live" | "jump" | "prevMembers" | "nextMembers";
 
 function plain(value: string): string {
 	return replaceControlCharacters(stripTerminalSequences(value));
@@ -142,7 +141,6 @@ function overview(snapshot: SwarmSnapshot, posts: readonly SwarmPost[], live: bo
 	const channels = new Set(["main"]);
 	for (const post of posts) if (post.channel) channels.add(post.channel);
 	rows.push(`${theme.bold("Channels")}  ${[...channels].map(plain).join(" · ")}`);
-	if (live) rows.push(`${theme.bold("Wake limits")}  ${plain(snapshot.budget)}`);
 	return rows;
 }
 
@@ -163,6 +161,7 @@ export class SwarmView implements Component, Focusable {
 	>();
 	private readonly foldable: PostRange[] = [];
 	private diagram?: { last: SwarmPost; width: number } & ReturnType<typeof sequenceDiagram>;
+	private memberPage = 0;
 	private hoveredPost?: number;
 	private scroll: ScrollView;
 	private tab: SwarmTab;
@@ -209,6 +208,12 @@ export class SwarmView implements Component, Focusable {
 				this.input = new Input({ prompt: "# ", placeholder: "seq" });
 				this.input.setValue(digits);
 				break;
+			case "prevMembers":
+			case "nextMembers": {
+				const pages = this.diagram?.pages ?? 1;
+				this.memberPage = (this.memberPage + (action === "nextMembers" ? 1 : -1) + pages) % pages;
+				break;
+			}
 			case "back":
 			case "forward": {
 				const posts = this.snapshot().posts;
@@ -278,7 +283,9 @@ export class SwarmView implements Component, Focusable {
 		} else if (keys.matches(data, "tui.input.tab") || keys.matches(data, "app.question.previous")) {
 			const delta = keys.matches(data, "app.question.previous") ? -1 : 1;
 			this.activate(tabs[(tabs.indexOf(this.tab) + delta + tabs.length) % tabs.length]);
-		} else if (keys.matches(data, "tui.editor.cursorLeft")) this.activate("back");
+		} else if (this.tab === "graph" && keys.matches(data, "tui.editor.cursorWordLeft")) this.activate("prevMembers");
+		else if (this.tab === "graph" && keys.matches(data, "tui.editor.cursorWordRight")) this.activate("nextMembers");
+		else if (keys.matches(data, "tui.editor.cursorLeft")) this.activate("back");
 		else if (keys.matches(data, "tui.editor.cursorRight")) this.activate("forward");
 		else if (keys.matches(data, "tui.editor.cursorLineEnd") || keys.matches(data, "tui.altScreen.bottom"))
 			this.activate("live");
@@ -354,10 +361,15 @@ export class SwarmView implements Component, Focusable {
 		const live = this.replay === undefined;
 		if (this.tab === "graph") {
 			const last = posts.at(-1);
-			// A board prefix is immutable. Reuse the rendered sequence until a post or width changes.
 			if (!last) this.diagram = undefined;
-			else if (this.diagram?.last !== last || this.diagram.width !== width)
-				this.diagram = { last, width, ...sequenceDiagram(posts, snapshot.targets, width) };
+			else if (
+				this.diagram?.last !== last ||
+				this.diagram.width !== width ||
+				this.diagram.page !== this.memberPage
+			) {
+				this.diagram = { last, width, ...sequenceDiagram(posts, snapshot.targets, width, this.memberPage) };
+				this.memberPage = this.diagram.page;
+			}
 			return this.diagram?.rows.length ? this.diagram.rows : [];
 		}
 		if (this.tab === "board") {
@@ -433,12 +445,20 @@ export class SwarmView implements Component, Focusable {
 				`${title}${" ".repeat(Math.max(0, inner - visibleWidth(title) - 3))}${button("close", "[x]", inner - 3)}`,
 			),
 		);
+		const sections = this.sections(snapshot, posts, inner);
+		const graph = this.tab === "graph" ? this.diagram : undefined;
+		const paged = graph && graph.pages > 1;
 		let bar = "";
 		for (const tab of tabs) {
 			const name = tab[0].toUpperCase() + tab.slice(1);
 			const label = inner >= 33 || tab === this.tab ? name : name[0];
 			const styled = tab === this.tab ? theme.fg("accent", `[${label}]`) : theme.fg("muted", ` ${label} `);
 			bar += button(tab, styled, visibleWidth(bar));
+		}
+		if (paged) {
+			bar += button("prevMembers", " [◀]", visibleWidth(bar));
+			bar += ` Members ${graph.page + 1}/${graph.pages}`;
+			bar += button("nextMembers", " [▶]", visibleWidth(bar));
 		}
 		for (const [action, label] of [
 			["back", " [‹]"],
@@ -452,8 +472,6 @@ export class SwarmView implements Component, Focusable {
 		if (height >= 7) lines.push(`├${"─".repeat(inner)}┤`);
 		this.bodyY = lines.length;
 		const capacity = Math.max(0, height - lines.length - (height >= 7 ? 2 : 1));
-		const sections = this.sections(snapshot, posts, inner);
-		const graph = this.tab === "graph" ? this.diagram : undefined;
 		if (!sections.length) sections.push(theme.fg("muted", "No posts yet"));
 		this.body.clear();
 		this.foldable.length = 0;
@@ -492,6 +510,11 @@ export class SwarmView implements Component, Focusable {
 			lines.push(frame(this.input.render(inner)[0]));
 		} else {
 			const hints = [
+				...(paged
+					? [
+							`${keyText("tui.editor.cursorWordLeft").split("/")[0]}/${keyText("tui.editor.cursorWordRight").split("/")[0]} members`,
+						]
+					: []),
 				keyHint("tui.select.cancel", "close"),
 				keyHint("tui.input.tab", "tabs"),
 				...(this.foldable.length ? [keyHint("app.tools.expand", "expand/collapse")] : []),

@@ -149,13 +149,13 @@ describe("Native Swarm actions", () => {
 		expect(member?.last_nudged_seq).toBe(2);
 	});
 
-	it("binds helper permissions to the creator and rejects an oversized batch before writing briefs", async () => {
+	it("binds helper permissions to the creator and allows more than eight helpers", async () => {
 		const errors: string[] = [];
 		let helperTools: string[] = [];
 		let helperId = "";
 		const respond: FauxResponseStep = (context) => {
 			const system = context.messages.find((m) => m.role === "system");
-			if (system && getSystemMessageText(system).includes("Swarm member helper.")) {
+			if (system && /Swarm member (helper|extra-\d+)\./.test(getSystemMessageText(system))) {
 				helperTools = getCurrentTools(context.messages).map((tool) => tool.name);
 				return readOrWait(context);
 			}
@@ -176,10 +176,10 @@ describe("Native Swarm actions", () => {
 					return readOrWait(context);
 			}
 		};
-		h.setResponses(Array.from({ length: 10 }, () => respond));
+		h.setResponses(Array.from({ length: 30 }, () => respond));
 		const [{ agent_id }] = await add({ name: "owner", brief: "Research", role: "researcher" });
 		expect(await execute("get_subagent_result", { agent_id, wait: true })).toMatchObject({ status: "waiting" });
-		expect(errors).toEqual([expect.stringMatching(/wake limit/), expect.stringMatching(/coordinator/)]);
+		expect(errors).toEqual([expect.stringMatching(/coordinator/)]);
 		expect(await execute("get_subagent_result", { agent_id: helperId, wait: true })).toMatchObject({
 			status: "waiting",
 		});
@@ -188,7 +188,7 @@ describe("Native Swarm actions", () => {
 		expect(helperTools).not.toContain("edit");
 		const board = await SwarmBoard.open(directory);
 		expect(board.getMember("helper")?.added_by).toBe("owner");
-		expect(board.listMembers().map((m) => m.name)).toEqual(["coordinator", "helper", "owner"]);
+		expect(board.listMembers().filter((m) => m.added_by === "owner")).toHaveLength(10);
 	});
 
 	it("briefs a numbered group in its first channel, wakes both by prefix and retires by name or group", async () => {
