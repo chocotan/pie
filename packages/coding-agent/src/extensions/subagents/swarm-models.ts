@@ -40,7 +40,7 @@ export function bindSwarmModel(
 	record: SubagentRecord,
 	ctx: ExtensionContext,
 	save: (record: SubagentRecord) => void,
-): { apply(): Promise<void>; interrupt(): void; readonly signal: AbortSignal } {
+): { apply(): Promise<void>; interrupt(): void; unbind(): void; readonly signal: AbortSignal } {
 	let change = new AbortController();
 	const apply = async () => {
 		while (record.desiredModel) {
@@ -57,7 +57,7 @@ export function bindSwarmModel(
 		}
 	};
 	// Low-level turn listeners are awaited before request preparation, including after parallel tools.
-	child.agent.subscribe((event) => {
+	const unsubscribe = child.agent.subscribe((event) => {
 		if (event.type === "turn_start" && record.desiredModel) return apply();
 	});
 	const stream = child.agent.streamFunction;
@@ -72,6 +72,10 @@ export function bindSwarmModel(
 	return {
 		apply,
 		interrupt: () => change.abort(),
+		unbind() {
+			unsubscribe();
+			child.agent.streamFunction = stream;
+		},
 		get signal() {
 			return change.signal;
 		},

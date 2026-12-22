@@ -398,7 +398,7 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 		label: "Resume Swarm delivery",
 		executionMode: "sequential",
 		description:
-			"Redeliver unread handoffs. Specify member to retry a paused model request or resume an interrupted or failed run after reviewing side effects. Omit member to leave model decisions pending.",
+			"When asked to resume a Swarm, inspect swarm_status and prior side effects first. Call once per requested interrupted or failed member by name. A named model pause retries the same model. Without member, only redeliver missed handoffs to waiting members. This never resumes interrupted runs in bulk.",
 		parameters: Type.Object({ member: Type.Optional(member) }),
 		async execute(_id, args, signal, _update, ctx) {
 			const board = await controls.board(ctx);

@@ -39,7 +39,8 @@ const builtins: AgentDefinition[] = [
 	},
 	{
 		name: "agy",
-		description: "Delegate a coding task to agy over ACP using its own model, tools, and permission prompts.",
+		description:
+			"Delegate a coding task to agy over ACP. It uses its own model and can run commands and edit files without approval.",
 		prompt: "Complete the delegated task and verify the result. Preserve existing changes. Do not delegate further.",
 		backend: "agy-acp",
 		source: "builtin",

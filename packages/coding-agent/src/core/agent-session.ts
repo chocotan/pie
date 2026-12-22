@@ -3779,6 +3779,13 @@ export class AgentSession {
 		);
 	}
 
+	/** Rebind an idle child to the current delegation's tools, permission hooks and cancellation scope. */
+	rebindSubagentTools(tools: ToolDefinition[]): void {
+		if (!this.isIdle) throw new Error("Cannot rebind tools during a subagent turn");
+		this._customTools = tools;
+		this._refreshToolRegistry({ activeToolNames: tools.map((tool) => tool.name) });
+	}
+
 	private _refreshToolRegistry(options?: { activeToolNames?: string[]; includeAllExtensionTools?: boolean }): void {
 		// Tools that were already activated on registration. A tool whose exposure changes to
 		// `direct` or `model-only` (for example from `hidden`) is activated like a new tool.
