@@ -21,6 +21,7 @@ import { assertValidSessionId, type SessionEntry, SessionManager } from "../../c
 import { SettingsManager } from "../../core/settings-manager.ts";
 import { truncateMiddle } from "../../core/tools/truncate.ts";
 import { raceWithAbortSignal } from "../../utils/abort.ts";
+import { sleep } from "../../utils/sleep.ts";
 import { readTaskState, TASK_RUN_EVENT } from "../tasks/index.ts";
 import { clearWorkPanel, showWorkPanel, updateWorkPanel } from "../work-panel.ts";
 import { monitorWorkProgress } from "../work-progress.ts";
@@ -47,6 +48,7 @@ import {
 	swarmTool,
 } from "./swarm-controls.ts";
 import { finishSwarm } from "./swarm-delivery.ts";
+import { bindSwarmModel, resolveAgentModel, swarmPreferences, waitingForModel } from "./swarm-models.ts";
 import { SwarmFailures, SwarmMonitor } from "./swarm-monitor.ts";
 import { prepareWorkspace, workspaceInput } from "./swarm-workspace.ts";
 import { SubagentDetailView } from "./view.ts";
@@ -118,6 +120,17 @@ function lastAssistantFailure(child: AgentSession, startIndex: number): string |
 		return message.stopReason === "error" ? message.errorMessage?.trim() || "provider error" : undefined;
 	}
 	return undefined;
+}
+
+/** A model switch ends the delay, while a stop cancels the run. */
+async function waitForRetry(delay: number, stop: AbortSignal, change?: AbortSignal): Promise<void> {
+	const signal = change ? AbortSignal.any([stop, change]) : stop;
+	try {
+		await sleep(delay, signal);
+	} catch (error) {
+		stop.throwIfAborted();
+		if (!change?.aborted) throw error;
+	}
 }
 
 // A command or the coordinator may fork mid-batch. Never copy a tool call without its results.
@@ -195,6 +208,7 @@ interface Run {
 	controller: AbortController;
 	stall: AbortController;
 	child?: AgentSession;
+	modelChange?: ReturnType<typeof bindSwarmModel>;
 	streaming?: AssistantMessage;
 	started: boolean;
 	done: Promise<void>;
@@ -334,7 +348,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			}
 			const record = member.agent_id ? records.get(member.agent_id) : undefined;
 			if (!record || record.swarm !== name) return "undelivered";
-			if (record.status === "queued") return "pending";
+			if (record.status === "queued" || waitingForModel(record)) return "pending";
 			if (record.status === "running") {
 				const run = runs.get(record.id);
 				if (member.wait_since !== undefined || !run?.child?.isStreaming) return "pending";
@@ -501,6 +515,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 							directory: board.directory,
 							head: board.head,
 							members: swarmMembers(board, records),
+							model_pool: name === "coordinator" ? swarmPreferences(pi).modelPool : undefined,
 							channels: board.channels(),
 							budget: budget.summary,
 							monitor: monitor?.running,
@@ -850,7 +865,12 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			for (const member of board.listMembers()) {
 				const record = member.agent_id && records.get(member.agent_id);
 				if (!record || record.swarm !== member.name || member.killed) continue;
-				if (record.status === "waiting") {
+				if (waitingForModel(record)) {
+					ctx.ui.notify(
+						`Swarm @${member.name} awaits a model decision. Use /swarm triage ${member.name}.`,
+						"warning",
+					);
+				} else if (record.status === "waiting") {
 					const post = board.matchingPost(member);
 					if (post) pending.push(`${member.name} #${post.seq}`);
 					activity();
@@ -959,7 +979,13 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 					);
 			if (!definition) throw new Error(`Unknown or untrusted agent: ${args.subagent_type}`);
 			const modelName =
-				(args.model?.trim() || undefined) ?? prior?.desiredModel ?? prior?.model ?? definition.model ?? fork?.model;
+				(args.model?.trim() || undefined) ??
+				prior?.desiredModel ??
+				prior?.model ??
+				definition.model ??
+				(swarmName ? swarmPreferences(pi).memberModel : undefined) ??
+				creator?.model ??
+				fork?.model;
 			const backend = (() => {
 				if (definition.backend === "agy-acp") {
 					if (command) throw new Error(`/${command} requires a native worker profile`);
@@ -970,14 +996,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 					return { kind: "agy-acp" as const, model: modelName };
 				}
 				if (previous?.acpSessionId) throw new Error("Cannot resume an agy ACP session with a native subagent");
-				const matches = modelName
-					? ctx.modelRegistry
-							.getAll()
-							.filter((model) => model.id === modelName || `${model.provider}/${model.id}` === modelName)
-					: [];
-				const model = modelName ? (matches.length === 1 ? matches[0] : undefined) : ctx.model;
-				if (!model) throw new Error(`Unknown or ambiguous model: ${modelName ?? "parent model"}`);
-				return { kind: "native" as const, model };
+				return { kind: "native" as const, model: resolveAgentModel(ctx, modelName) };
 			})();
 			if (definition.name === "verifier" && definition.backend)
 				throw new Error("Verifier requires native read-only tools");
@@ -1383,6 +1402,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 							customTools: tools,
 						}));
 						run.child = child;
+						if (record.swarm) run.modelChange = bindSwarmModel(child, record, ctx, save);
 						runStart = child.messages.length;
 						record.thinking = child.thinkingLevel;
 						record.sessionFile = manager.getSessionFile();
@@ -1470,12 +1490,11 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 						while (true) {
 							controller.signal.throwIfAborted();
 							try {
-								await child.prompt(
-									retries === 0
-										? prompt
-										: `The previous request failed (${failure}). Continue the same task without repeating completed work.`,
-									{ expandPromptTemplates: false },
-								);
+								if (record.desiredModel) {
+									await run.modelChange?.apply();
+									controller.signal.throwIfAborted();
+								}
+								await child.prompt(prompt, { expandPromptTemplates: false });
 								failure = lastAssistantFailure(child, runStart);
 							} catch (error) {
 								if (controller.signal.aborted || limitReached) throw error;
@@ -1485,13 +1504,22 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 								(message): message is AssistantMessage => message.role === "assistant",
 							);
 							if (controller.signal.aborted || limitReached) break;
+							const changed = run.modelChange?.signal;
+							if (record.swarm && last?.stopReason === "aborted")
+								failure ??= last.errorMessage || "Model request aborted";
+							if (record.swarm && last?.stopReason === "length") failure ??= "Model response truncated";
 							if (failure !== undefined) {
-								if (retries >= SUBAGENT_RETRY_DELAYS_MS.length) break;
-								const delayMs = SUBAGENT_RETRY_DELAYS_MS[retries++];
-								await raceWithAbortSignal(
-									new Promise<void>((resolve) => setTimeout(resolve, delayMs)),
-									controller.signal,
-								);
+								if (!changed?.aborted) {
+									if (retries >= SUBAGENT_RETRY_DELAYS_MS.length) break;
+									await waitForRetry(SUBAGENT_RETRY_DELAYS_MS[retries++], controller.signal, changed);
+								}
+								if (changed?.aborted) retries = 0;
+								// Preflight failures leave the original assignment unsent.
+								if (child.messages.length > runStart) {
+									prompt = record.swarm
+										? "Continue the same task from the last successful step. Do not repeat completed work."
+										: `The previous request failed (${failure}). Continue the same task without repeating completed work.`;
+								}
 								continue;
 							}
 							if (!swarmBoard || !record.swarm || !last || ["aborted", "length"].includes(last.stopReason))
@@ -1525,9 +1553,16 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 						if (controller.signal.aborted || limitReached) {
 							record.status = "stopped";
 							if (limitReached) record.stopReason = "Subagent turn limit reached";
-						} else if (failure) {
-							record.status = "error";
+						} else if (failure !== undefined) {
 							record.error = retries > 0 ? `Subagent failed after ${retries} retries: ${failure}` : failure;
+							if (record.swarm && retries === SUBAGENT_RETRY_DELAYS_MS.length) {
+								// Preflight can fail before the first user message creates the transcript.
+								if (child.messages.length === runStart)
+									manager.appendMessage({ role: "user", content: prompt, timestamp: Date.now() });
+								record.status = "waiting";
+								record.issue = `${record.desiredModel ?? record.model} failed after ${retries} retries. Awaiting a coordinator decision.`;
+								record.stopReason = record.issue;
+							} else record.status = "error";
 						} else if (parked) {
 							record.status = "waiting";
 							record.stopReason = "Waiting on the Swarm board";
@@ -1647,6 +1682,19 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 						if (record.status !== "waiting")
 							reportTask(record, record.status === "completed" ? "completed" : "pending");
 						refresh();
+						if (
+							!closing &&
+							!stoppingSwarm &&
+							record.swarm &&
+							waitingForModel(record) &&
+							args.run_in_background !== false
+						) {
+							const content = `Swarm @${record.swarm}: ${record.issue} Inspect swarm status and models. Decide whether to switch with swarm_model, retry with swarm_recover, stop with swarm_kill, or ask the user. Target only ${record.swarm}.`;
+							pi.sendMessage(
+								{ customType: "pie.swarm-model-decision", content, display: ctx.mode !== "tui" },
+								{ triggerTurn: true, deliverAs: "steer" },
+							);
+						}
 						const boardOnly = record.swarm && (record.status === "waiting" || record.status === "completed");
 						if (!closing && !boardOnly && !(record.swarm && stoppingSwarm) && (args.run_in_background ?? true)) {
 							pi.sendMessage(
@@ -1727,7 +1775,21 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			board: boardFor,
 			publish,
 			records,
-			save,
+			async changeModel(record, desired, ctx, board) {
+				if (
+					closing ||
+					stoppingSwarm ||
+					!record.swarm ||
+					records.get(record.id) !== record ||
+					board.getMember(record.swarm)?.killed
+				)
+					throw new Error("Swarm member is no longer active");
+				if (!waitingForModel(record) && (record.desiredModel ?? record.model) === desired) return;
+				record.desiredModel = desired;
+				save(record);
+				if (waitingForModel(record)) await controls.recover(ctx, board, record.swarm);
+				else if (desired !== record.model) runs.get(record.id)?.modelChange?.interrupt();
+			},
 			budget: () => budget,
 			objective: () => objective,
 			begin(text) {
@@ -1765,7 +1827,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 							subagent_type: args.role,
 							workspace_mode: args.workspace ?? creator?.workspaceMode,
 							fork: args.fork,
-							model: args.model || creator?.model,
+							model: args.model,
 							run_in_background: true,
 						},
 						ctx,
@@ -1816,20 +1878,35 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				if (!member?.agent_id) return;
 				const record = records.get(member.agent_id);
 				if (!record) throw new Error("No attached Swarm session");
-				const actions = ["View session"];
-				if (
-					record.sessionFile &&
-					(["error", "interrupted"].includes(record.status) ||
-						(record.status === "waiting" && board.matchingPost(member)))
-				)
-					actions.push("Recover");
-				if (record.status !== "queued" && (record.status === "running" || record.sessionFile))
-					actions.push("Remind");
+				const actions = ["View session", "Switch model"];
+				if (waitingForModel(record)) actions.push("Retry");
+				else {
+					if (
+						record.sessionFile &&
+						(["error", "interrupted"].includes(record.status) ||
+							(record.status === "waiting" && board.matchingPost(member)))
+					)
+						actions.push("Recover");
+					if (record.status !== "queued" && (record.status === "running" || record.sessionFile))
+						actions.push("Remind");
+				}
 				actions.push("Stop");
 				const selected = await ctx.ui.select(`${warning}\n${labels[index]}`, actions);
 				if (!selected || closing || board !== (await swarmPromise) || records.get(record.id) !== record) return;
 				if (selected === "View session") return showDetail(record, ctx);
 				if (selected === "Stop") return stop(record.id, ctx);
+				if (selected === "Switch model") {
+					const models = ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`);
+					const desired = await ctx.ui.select(`@${member.name} · ${record.model}`, models);
+					if (!desired || !models.includes(desired)) return;
+					await controls.changeModel(record, desired, ctx, board);
+					recordActivity(pi, { action: "model", actor: "coordinator", targets: [member.name], text: desired });
+					return;
+				}
+				if (selected === "Retry") {
+					await controls.recover(ctx, board, member.name);
+					return;
+				}
 				const actor = deliveryContext;
 				if (!actor) {
 					// After a reload, route the first recovery through the coordinator.
@@ -1901,7 +1978,11 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 					if (member.killed || (name && member.name !== name)) continue;
 					const post = board.matchingPost(member);
 					const record = member.agent_id ? records.get(member.agent_id) : undefined;
-					if (name && record?.swarm === name && ["error", "interrupted"].includes(record.status)) {
+					if (
+						name &&
+						record?.swarm === name &&
+						(waitingForModel(record) || ["error", "interrupted"].includes(record.status))
+					) {
 						if (!record.sessionFile) throw new Error(`Missing saved transcript for ${name}`);
 						const run = prepare(
 							{
@@ -1915,7 +1996,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 						await admit(run, ctx);
 						start(run);
 						recovered.push(name);
-					} else if (post && record?.status === "waiting") {
+					} else if (post && record?.status === "waiting" && !waitingForModel(record)) {
 						try {
 							if ((await deliverMention(board, post, member.name, ctx)) === "queued")
 								recovered.push(member.name);
@@ -1948,7 +2029,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			name: "Agent",
 			label: "Delegate",
 			description:
-				"Delegate a bounded task to an isolated subagent. Defaults to background execution; completion is delivered automatically. Four runs execute at a time; excess work queues. Native agents inherit parent tools and permissions. The agy type runs agy ACP with its own tools, model IDs, and permission prompts; max_turns and steering are unavailable.",
+				"Delegate a bounded task to an isolated subagent. Defaults to background execution; completion is delivered automatically. Four runs execute at a time; excess work queues. Native agents inherit parent tools and permissions. When the user asks for a specific model for this subagent, pass model as provider/model or an unambiguous model ID; omit it to inherit the parent or configured Swarm default. Resume a settled agent with model to continue it on another model. The agy type runs agy ACP with its own tools, model IDs, and permission prompts; max_turns and steering are unavailable.",
 			promptSnippet: "Delegate bounded work to an isolated subagent",
 			parameters: agentParams,
 			renderCall: (args, theme, ctx) =>
@@ -2083,7 +2164,12 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				),
 				workspace_mode: Type.Optional(workspaceMode),
 				additional_context: Type.Optional(Type.String()),
-				model: Type.Optional(Type.String()),
+				model: Type.Optional(
+					Type.String({
+						description:
+							"Optional model for the whole batch: provider/model or an unambiguous model ID. Omit to inherit the parent or configured Swarm default.",
+					}),
+				),
 				max_turns: Type.Optional(
 					Type.Integer({
 						minimum: 1,

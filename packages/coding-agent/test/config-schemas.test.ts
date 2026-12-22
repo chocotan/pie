@@ -121,6 +121,11 @@ describe("generated configuration schemas", () => {
 			valid: {
 				theme: "dark",
 				cacheWarming: "idle",
+				swarm: {
+					coordinatorModel: "provider/coordinator",
+					memberModel: "provider/member",
+					modelPool: "代码审查用 provider/reviewer。\n简单任务用 provider/member。",
+				},
 				watchdogModel: "provider/decision:low",
 				extensionSetting: { enabled: true },
 				queueMode: "all",
@@ -360,6 +365,39 @@ describe("generated configuration schemas", () => {
 		}
 	});
 
+	it("accepts up to 4096 characters for Swarm model rules and clears blank rules", async () => {
+		const validator = Compile(SettingsSchema);
+		const manager = SettingsManager.inMemory();
+		const limit = "文".repeat(4096);
+		expect(validator.Check({ swarm: { modelPool: limit } })).toBe(true);
+		expect(validator.Check({ swarm: { modelPool: " \n " } })).toBe(true);
+		manager.setSwarmModelPool(limit);
+		expect(() => manager.setSwarmModelPool(`${limit}字`)).toThrow("Invalid swarm.modelPool setting");
+		expect(manager.getSwarmModelPool()).toBe(limit);
+		manager.setSwarmModelPool("　\n ");
+		await manager.reload();
+		expect(manager.getGlobalSettings().swarm).toBeUndefined();
+	});
+
+	it("merges Swarm changes by key even when another writer adds fields before a clear", async () => {
+		const directory = createTemporaryDirectory();
+		const first = SettingsManager.create(directory, directory);
+		const second = SettingsManager.create(directory, directory);
+		first.setSwarmCoordinatorModel("provider/lead");
+		await first.flush();
+		second.setSwarmModelPool("  审查用 provider/reviewer。  ");
+		second.setTheme("light");
+		await second.flush();
+		first.setSwarmCoordinatorModel(undefined);
+		await first.reload();
+		expect(first.getGlobalSettings()).toEqual({ theme: "light", swarm: { modelPool: "审查用 provider/reviewer。" } });
+		first.setSwarmMemberModel("provider/member");
+		await first.flush();
+		second.setSwarmModelPool(undefined);
+		await second.reload();
+		expect(second.getGlobalSettings()).toEqual({ theme: "light", swarm: { memberModel: "provider/member" } });
+	});
+
 	it("rejects settings values that runtime accessors reject", () => {
 		const validator = Compile(SettingsSchema);
 		for (const invalid of [
@@ -378,6 +416,11 @@ describe("generated configuration schemas", () => {
 			{ watchdogModel: "" },
 			{ watchdogModel: "  " },
 			{ watchdogModel: false },
+			{ swarm: { coordinatorModel: "" } },
+			{ swarm: { memberModel: "  " } },
+			{ swarm: { memberModel: 42 } },
+			{ swarm: { modelPool: ["provider/model"] } },
+			{ swarm: { modelPool: "字".repeat(4097) } },
 		]) {
 			expect(validator.Check(invalid)).toBe(false);
 		}

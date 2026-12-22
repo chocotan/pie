@@ -169,6 +169,26 @@
       ],
       "description": "Summary model used by builtin:compact-model as \"provider/modelId\"; null uses the session model."
     },
+    "swarm": {
+      "type": "object",
+      "properties": {
+        "coordinatorModel": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "Model for the Swarm coordinator as provider/modelId or an unambiguous model ID. Applied when a Swarm objective starts. Omit to keep the session model."
+        },
+        "memberModel": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "Default model for Swarm members other than the coordinator. Explicit member models and profile definitions override it; omit to inherit the coordinator."
+        },
+        "modelPool": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "Natural-language rules for choosing Swarm models. Leave blank to clear the rules."
+        }
+      }
+    },
     "branchSummary": {
       "type": "object",
       "properties": {

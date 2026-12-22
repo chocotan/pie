@@ -126,7 +126,11 @@ export function recordMemberState(
 	if (!record.swarm || record.status === "queued" || record.status === "running") return;
 	const action = record.status === "error" ? "failed" : record.status;
 	const text =
-		action === "completed" ? record.output : action === "waiting" ? undefined : record.error || record.stopReason;
+		action === "completed"
+			? record.output
+			: action === "waiting"
+				? record.issue && `${record.issue} · /swarm triage ${record.swarm}`
+				: record.error || record.stopReason;
 	recordActivity(pi, {
 		action,
 		actor: record.swarm,

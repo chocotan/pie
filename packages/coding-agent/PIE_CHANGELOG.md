@@ -30,6 +30,8 @@
 - Added a floating task-details view when opening a Todo item in the TUI.
 - Added the continue watchdog as a built-in extension: after a run settles and stays idle for ten seconds it asks the model in a private forked session whether to continue or stop, then continues in the main session within a shared budget. It is off by default and enabled per session with `/lock-continue-watchdog`; `/unlock-continue-watchdog` never aborts a running continuation. See [Continue watchdog](docs/continue-watchdog.md)
 - `/fork-sub <task>` starts a background worker with the current branch's history. `/fork-sub-nohis <task>` starts with a fresh conversation. Both keep the main session active and report back through `/agents`.
+- `/settings` now offers **Swarm coordinator model**, **Swarm member model** and a natural-language **Swarm model pool** without manual settings JSON editing. The coordinator uses the pool preferences and live model IDs when assigning tasks. A per-member request can override the default for just that subagent. Running members can switch models without losing their transcript, workspace or task.
+- A Swarm member that exhausts its five model retries now waits for a coordinator decision. The task remains assigned, mentions do not restart it, and the coordinator can switch model, retry the same model or retire the member.
 - Swarm shows assignments, handoffs, changed files and outcomes directly in the conversation. Overview and Graph show goals, member states, elapsed time, task dependencies and linked agents or background jobs.
 
 ### Changed

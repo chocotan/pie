@@ -3,13 +3,16 @@ import { getSupportedThinkingLevels, type Model, type Transport } from "@earendi
 import {
 	type Component,
 	Container,
+	Editor,
 	getCapabilities,
+	getKeybindings,
 	type ScrollViewScrollbar,
 	type SelectItem,
 	type SettingItem,
 	SettingsList,
 	Spacer,
 	Text,
+	type TUI,
 	type WheelScrollLines,
 } from "@earendil-works/pi-tui";
 import { formatHttpIdleTimeoutMs, HTTP_IDLE_TIMEOUT_CHOICES } from "../../../core/http-dispatcher.ts";
@@ -26,7 +29,9 @@ import {
 	type TuiMode,
 	type WarningSettings,
 } from "../../../core/settings-manager.ts";
+import { isSwarmModelPool, SWARM_MODEL_POOL_MAX_LENGTH } from "../../../core/settings-schema.ts";
 import {
+	getEditorTheme,
 	getSettingsListTheme,
 	parseAutoThemeSetting,
 	SYSTEM_THEME_NAME,
@@ -34,7 +39,7 @@ import {
 	theme,
 } from "../theme/theme.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
-import { keyDisplayText } from "./keybinding-hints.ts";
+import { keyDisplayText, keyHint } from "./keybinding-hints.ts";
 import { SelectSubmenu, SteppedSubmenu, type SteppedSubmenuStep } from "./settings-submenu.ts";
 
 const MODEL_PICKER_LAYOUT = { minPrimaryColumnWidth: 12, maxPrimaryColumnWidth: 46 };
@@ -60,10 +65,14 @@ const DEFAULT_PROJECT_TRUST_BY_LABEL = new Map(
 );
 
 export interface SettingsConfig {
+	tui: TUI;
 	autoCompact: boolean;
 	compactModel?: string | null;
 	defaultModel: string;
 	watchdogModel?: string;
+	swarmCoordinatorModel?: string;
+	swarmMemberModel?: string;
+	swarmModelPool?: string;
 	currentModel?: Model<any>;
 	availableDefaultModels: readonly Model<any>[];
 	showImages: boolean;
@@ -110,6 +119,9 @@ export interface SettingsCallbacks {
 	onAutoCompactChange: (enabled: boolean) => void;
 	onWatchdogModelChange: (model: string | undefined) => void;
 	onCompactModelChange: (model: string | null) => void;
+	onSwarmCoordinatorModelChange: (model: string | undefined) => void;
+	onSwarmMemberModelChange: (model: string | undefined) => void;
+	onSwarmModelPoolChange: (rules: string | undefined) => void;
 	onShowImagesChange: (enabled: boolean) => void;
 	onImageWidthCellsChange: (width: number) => void;
 	onAutoResizeImagesChange: (enabled: boolean) => void;
@@ -244,6 +256,92 @@ function modelThinkingOverridesSummary(overrides: Record<string, ThinkingLevel>)
 
 function modelItemLabel(model: Model<any>): string {
 	return `${model.id} ${theme.fg("muted", `[${model.provider}]`)}`;
+}
+
+class SwarmModelPoolEditor extends Container {
+	private readonly editor: Editor;
+	private readonly form = new Container();
+	private readonly modelIds: string[];
+	private readonly onCancel: () => void;
+	private picker?: SelectSubmenu;
+
+	constructor(
+		tui: TUI,
+		modelIds: string[],
+		rules: string | undefined,
+		onSave: (rules: string | undefined) => void,
+		onCancel: () => void,
+	) {
+		super();
+		this.modelIds = modelIds;
+		this.onCancel = onCancel;
+		this.form.addChild(new Text(theme.bold(theme.fg("accent", "Swarm Model Pool")), 0, 0));
+		this.form.addChild(new Text(theme.fg("muted", "Describe when to use each model. Save blank to clear."), 0, 0));
+		if (modelIds.length) {
+			const preview = modelIds.slice(0, 3).join(", ") + (modelIds.length > 3 ? ", …" : "");
+			this.form.addChild(new Text(`${keyHint("tui.input.tab", "search and insert")}  ${preview}`, 0, 0));
+		}
+
+		const status = new Text("", 0, 0);
+		this.editor = new Editor(tui, getEditorTheme());
+		// SettingsList owns TUI focus, so the nested editor must emit the IME cursor itself.
+		this.editor.focused = true;
+		this.editor.onChange = () => {
+			this.editor.disableSubmit = !isSwarmModelPool(this.editor.getExpandedText().trim());
+			status.setText(
+				this.editor.disableSubmit
+					? theme.fg("error", `Limit: ${SWARM_MODEL_POOL_MAX_LENGTH} characters. Shorten the rules to save.`)
+					: "",
+			);
+		};
+		this.editor.setText(rules ?? "");
+		this.editor.onSubmit = (value) => onSave(value || undefined);
+		this.form.addChild(this.editor);
+		this.form.addChild(status);
+		const hints = [
+			keyHint("tui.input.submit", "save"),
+			keyHint("tui.input.newLine", "newline"),
+			keyHint("app.models.clearAll", "clear"),
+			keyHint("tui.select.cancel", "cancel"),
+		];
+		this.form.addChild(new Text(hints.join("  "), 0, 0));
+		this.addChild(this.form);
+	}
+
+	handleInput(data: string): void {
+		if (this.picker) {
+			this.picker.handleInput(data);
+			return;
+		}
+		const kb = getKeybindings();
+		if (kb.matches(data, "tui.select.cancel")) this.onCancel();
+		else if (kb.matches(data, "app.models.clearAll")) this.editor.setText("");
+		else if (kb.matches(data, "tui.input.tab") && this.modelIds.length) this.showModels();
+		else this.editor.handleInput(data);
+	}
+
+	private showModels(): void {
+		const back = () => {
+			this.picker = undefined;
+			this.clear();
+			this.addChild(this.form);
+		};
+		this.picker = new SelectSubmenu(
+			"Available Models",
+			"Choose a model ID to insert at the cursor.",
+			this.modelIds.map((id) => ({ value: id, label: id })),
+			"",
+			(id) => {
+				this.editor.insertTextAtCursor(id);
+				back();
+			},
+			back,
+			undefined,
+			{ searchable: true, layout: MODEL_PICKER_LAYOUT },
+		);
+		this.clear();
+		this.addChild(this.picker);
+	}
 }
 
 function themeItems(availableThemes: string[], currentTheme: string): SelectItem[] {
@@ -518,6 +616,40 @@ export class SettingsSelectorComponent extends Container {
 		);
 		const currentDefaultModelKey = defaultModelByValue.has(config.defaultModel) ? config.defaultModel : undefined;
 		const currentModelKey = config.currentModel ? modelSettingKey(config.currentModel) : undefined;
+		let swarmModelPool = config.swarmModelPool;
+
+		function modelSubmenu(
+			title: string,
+			description: string,
+			fallback: SelectItem,
+			onChange: (model: string | undefined) => void,
+		): SettingItem["submenu"] {
+			return (currentValue, done) => {
+				const options: SelectItem[] = [
+					fallback,
+					...config.availableDefaultModels.map((model) => ({
+						value: modelSettingKey(model),
+						label: modelItemLabel(model),
+					})),
+				];
+				if (!options.some((option) => option.value === currentValue)) {
+					options.push({ value: currentValue, label: currentValue, description: "Configured model" });
+				}
+				return new SelectSubmenu(
+					title,
+					description,
+					options,
+					currentValue,
+					(value) => {
+						onChange(value === fallback.value ? undefined : value);
+						done(value);
+					},
+					() => done(),
+					undefined,
+					{ searchable: true, layout: MODEL_PICKER_LAYOUT },
+				);
+			};
+		}
 
 		const items: SettingItem[] = [
 			{
@@ -563,35 +695,67 @@ export class SettingsSelectorComponent extends Container {
 				label: "Watchdog model",
 				description: "Model used for private continuation checks; ordinary work keeps the main session model",
 				currentValue: config.watchdogModel ?? "default",
-				submenu: (currentValue, done) => {
-					const options: SelectItem[] = [
-						{
-							value: CLEAR_OVERRIDE_VALUE,
-							label: "Default",
-							description: "Use the watchdog config model, or the main session model when unset",
-						},
-						...config.availableDefaultModels.map((model) => ({
-							value: modelSettingKey(model),
-							label: modelItemLabel(model),
-						})),
-					];
-					if (currentValue !== "default" && !options.some((option) => option.value === currentValue)) {
-						options.push({ value: currentValue, label: currentValue, description: "Configured model" });
-					}
-					return new SelectSubmenu(
-						"Watchdog Model",
-						"Select a model for private continuation checks",
-						options,
-						currentValue === "default" ? CLEAR_OVERRIDE_VALUE : currentValue,
-						(value) => {
-							callbacks.onWatchdogModelChange(value === CLEAR_OVERRIDE_VALUE ? undefined : value);
-							done(value === CLEAR_OVERRIDE_VALUE ? "default" : value);
+				submenu: modelSubmenu(
+					"Watchdog Model",
+					"Select a model for private continuation checks",
+					{
+						value: "default",
+						label: "Default",
+						description: "Use the watchdog config model, or the main session model when unset",
+					},
+					callbacks.onWatchdogModelChange,
+				),
+			},
+			{
+				id: "swarm-coordinator-model",
+				label: "Swarm coordinator model",
+				description:
+					"Model used by the coordinator when a Swarm objective starts; otherwise the session model is kept",
+				currentValue: config.swarmCoordinatorModel ?? "session model",
+				submenu: modelSubmenu(
+					"Swarm Coordinator Model",
+					"Select the model used when a Swarm objective starts",
+					{
+						value: "session model",
+						label: "Session model",
+						description: "Use the active main-session model when a Swarm objective starts",
+					},
+					callbacks.onSwarmCoordinatorModelChange,
+				),
+			},
+			{
+				id: "swarm-member-model",
+				label: "Swarm member model",
+				description: "Default model for other Swarm members; explicit member models and profiles take precedence",
+				currentValue: config.swarmMemberModel ?? "default",
+				submenu: modelSubmenu(
+					"Swarm Member Model",
+					"Select the default model for Swarm members other than the coordinator",
+					{
+						value: "default",
+						label: "Inherit coordinator",
+						description: "Use the coordinator's current model for other members",
+					},
+					callbacks.onSwarmMemberModelChange,
+				),
+			},
+			{
+				id: "swarm-model-pool",
+				label: "Swarm model pool",
+				description: "Describe in natural language which Swarm models to use for different tasks",
+				currentValue: swarmModelPool ? "configured" : "not set",
+				submenu: (_currentValue, done) =>
+					new SwarmModelPoolEditor(
+						config.tui,
+						[...defaultModelByValue.keys()],
+						swarmModelPool,
+						(rules) => {
+							callbacks.onSwarmModelPoolChange(rules);
+							swarmModelPool = rules;
+							done(rules ? "configured" : "not set");
 						},
 						() => done(),
-						undefined,
-						{ searchable: true, layout: MODEL_PICKER_LAYOUT },
-					);
-				},
+					),
 			},
 			{
 				id: "steering-mode",

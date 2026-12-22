@@ -10,21 +10,24 @@ import { normalizePath, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS, parseHttpIdleTimeoutMs } from "./http-dispatcher.ts";
 import { SETTINGS_DEFAULTS } from "./settings-defaults.ts";
-import type {
-	CacheWarmingMode,
-	CompactionModelOverride,
-	DefaultProjectTrust,
-	FullscreenExitOutput,
-	MermaidRenderingMode,
-	NoticeSettings,
-	PackageSource,
-	QuietStartup,
-	SessionShareDestination,
-	Settings,
-	ThinkingBudgetsSettings,
-	TransportSetting,
-	TuiMode,
-	WarningSettings,
+import {
+	type CacheWarmingMode,
+	type CompactionModelOverride,
+	type DefaultProjectTrust,
+	type FullscreenExitOutput,
+	isSwarmModelPool,
+	type MermaidRenderingMode,
+	type NoticeSettings,
+	type PackageSource,
+	type QuietStartup,
+	type SessionShareDestination,
+	type Settings,
+	SWARM_MODEL_POOL_MAX_LENGTH,
+	type SwarmSettings,
+	type ThinkingBudgetsSettings,
+	type TransportSetting,
+	type TuiMode,
+	type WarningSettings,
 } from "./settings-schema.ts";
 
 export type {
@@ -46,6 +49,7 @@ export type {
 	RetrySettings,
 	SessionShareDestination,
 	Settings,
+	SwarmSettings,
 	TerminalSettings,
 	ThinkingBudgetsSettings,
 	TransportSetting,
@@ -624,15 +628,20 @@ export class SettingsManager {
 			const mergedSettings: Settings = { ...currentFileSettings };
 			for (const field of modifiedFields) {
 				const value = snapshotSettings[field];
-				if (modifiedNestedFields.has(field) && typeof value === "object" && value !== null) {
-					const nestedModified = modifiedNestedFields.get(field)!;
-					const baseNested = (currentFileSettings[field] as Record<string, unknown>) ?? {};
-					const inMemoryNested = value as Record<string, unknown>;
-					const mergedNested = { ...baseNested };
+				const nestedModified = modifiedNestedFields.get(field);
+				if (nestedModified) {
+					// Clearing the last local key must preserve siblings added by another writer.
+					const base = currentFileSettings[field];
+					const mergedNested: Record<string, unknown> = isMergeableObject(base) ? { ...base } : {};
+					const inMemoryNested = value as Record<string, unknown> | undefined;
 					for (const nestedKey of nestedModified) {
-						mergedNested[nestedKey] = inMemoryNested[nestedKey];
+						const next = inMemoryNested?.[nestedKey];
+						if (next === undefined) delete mergedNested[nestedKey];
+						else mergedNested[nestedKey] = next;
 					}
-					(mergedSettings as Record<string, unknown>)[field] = mergedNested;
+					(mergedSettings as Record<string, unknown>)[field] = Object.keys(mergedNested).length
+						? mergedNested
+						: undefined;
 				} else {
 					(mergedSettings as Record<string, unknown>)[field] = value;
 				}
@@ -750,6 +759,54 @@ export class SettingsManager {
 		}
 		this.globalSettings.watchdogModel = model?.trim();
 		this.markModified("watchdogModel");
+		this.save();
+	}
+
+	getSwarmCoordinatorModel(): string | undefined {
+		const model = this.settings.swarm?.coordinatorModel;
+		return typeof model === "string" && model.trim() ? model.trim() : undefined;
+	}
+
+	setSwarmCoordinatorModel(model: string | undefined): void {
+		this.setSwarmSetting("coordinatorModel", model);
+	}
+
+	getSwarmMemberModel(): string | undefined {
+		const model = this.settings.swarm?.memberModel;
+		return typeof model === "string" && model.trim() ? model.trim() : undefined;
+	}
+
+	setSwarmMemberModel(model: string | undefined): void {
+		this.setSwarmSetting("memberModel", model);
+	}
+
+	getSwarmModelPool(): string | undefined {
+		const rules = this.settings.swarm?.modelPool;
+		return isSwarmModelPool(rules) ? rules.trim() || undefined : undefined;
+	}
+
+	setSwarmModelPool(rules: string | undefined): void {
+		this.setSwarmSetting("modelPool", rules?.trim() || undefined);
+	}
+
+	private setSwarmSetting(key: keyof SwarmSettings, value: string | undefined): void {
+		if (value !== undefined) {
+			if (key === "modelPool") {
+				if (!isSwarmModelPool(value)) {
+					throw new Error(
+						`Invalid swarm.modelPool setting: expected at most ${SWARM_MODEL_POOL_MAX_LENGTH} characters`,
+					);
+				}
+			} else if (typeof value !== "string" || !value.trim()) {
+				throw new Error(`Invalid swarm.${key} setting: expected a non-empty model id string`);
+			}
+		}
+		const next = { ...this.globalSettings.swarm };
+		if (value === undefined) delete next[key];
+		else next[key] = value.trim();
+		if (Object.keys(next).length) this.globalSettings.swarm = next;
+		else delete this.globalSettings.swarm;
+		this.markModified("swarm", key);
 		this.save();
 	}
 

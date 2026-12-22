@@ -19,6 +19,7 @@ import { recordActivity } from "./swarm-activity.ts";
 import type { SwarmBoard, SwarmPost } from "./swarm-board.ts";
 import type { SwarmBudget } from "./swarm-budget.ts";
 import { finishSwarm, SwarmReview } from "./swarm-delivery.ts";
+import { resolveAgentModel, swarmPreferences, waitingForModel } from "./swarm-models.ts";
 import { SwarmPane } from "./swarm-pane.ts";
 import { type SwarmTab, SwarmView } from "./swarm-view.ts";
 
@@ -89,11 +90,11 @@ export interface Controls {
 	objective(): string | undefined;
 	begin(objective: string): void;
 	records: Map<string, SubagentRecord>;
-	save(record: SubagentRecord): void;
+	changeModel(record: SubagentRecord, desired: string, ctx: ExtensionToolContext, board: SwarmBoard): Promise<void>;
 	retire(name: string, board: SwarmBoard): Promise<string[]>;
 	recover(ctx: ExtensionToolContext, board: SwarmBoard, name?: string): Promise<unknown>;
 	monitor(active: boolean): boolean;
-	triage(ctx: ExtensionContext, board: SwarmBoard, name?: string): Promise<void>;
+	triage(ctx: ExtensionToolContext, board: SwarmBoard, name?: string): Promise<void>;
 	add(args: SwarmAction, actor: string, ctx: ExtensionToolContext, signal?: AbortSignal): Promise<unknown>;
 }
 
@@ -120,6 +121,7 @@ export function swarmMembers(board: SwarmBoard, records: ReadonlyMap<string, Sub
 			channels: ["main", ...board.memberChannels(member.name)],
 			error: record?.error,
 			issue: record?.issue,
+			waiting_for_model: record && waitingForModel(record),
 			status: member.killed
 				? "stopped"
 				: (record?.status ?? (member.role === "coordinator" ? "coordinator" : "inactive")),
@@ -149,7 +151,8 @@ export function swarmStatus(board: SwarmBoard, controls: Controls, ctx: Extensio
 		channels: board.channels().map((c) => ({ ...c, subscriber_count: c.members.length })),
 		members: swarmMembers(board, controls.records).map((m) => {
 			const state = m.name === "coordinator" ? (ctx.isIdle() ? "waiting" : "working") : m.state;
-			return { ...m, run_status: m.status, state, status: state };
+			const model = m.name === "coordinator" && ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : m.model;
+			return { ...m, model, run_status: m.status, state, status: state };
 		}),
 	};
 }
@@ -162,7 +165,7 @@ export function swarmTool(pi: ExtensionAPI, controls: Controls, actor = "coordin
 		parameters: actions,
 		executionMode: "sequential",
 		description:
-			"Manage the shared board. status, models, title, add (name + brief, optional tasks or n, channels, workspace, fork, role, model), model, kill, channel (op, channel, name), plan or narrator view. Readers use inherit. share and branch start from committed HEAD and are retained. Verifiers start review with name of author, inspect files, then verify with passed, evidence and check. Do not repeat invalid calls.",
+			"Manage the shared board. Check status for model_pool preferences and models for available IDs. Choose a model per task on add (name + brief, optional tasks or n, channels, workspace, fork, role, model). Use model (name + model) to switch one member while running or resume it after a model failure. Other actions: title, kill, channel (op, channel, name), plan or narrator view. Readers use inherit. share and branch start from committed HEAD and are retained. Verifiers start review with name of author, inspect files, then verify with passed, evidence and check. Do not repeat invalid calls.",
 		async execute(_id, args, signal, _update, toolContext) {
 			const ctx = parent ?? toolContext;
 			const board = await controls.board(ctx);
@@ -177,9 +180,15 @@ export function swarmTool(pi: ExtensionAPI, controls: Controls, actor = "coordin
 			const name = args.name?.trim();
 			switch (args.action) {
 				case "status":
-					return swarmResult(swarmStatus(board, controls, ctx));
-				case "models":
-					return swarmResult({ models: ctx.modelRegistry.getAvailable().map((m) => `${m.provider}/${m.id}`) });
+				case "models": {
+					const preferences = coordinator ? swarmPreferences(pi) : undefined;
+					const choices = { model_pool: preferences?.modelPool, member_model: preferences?.memberModel };
+					if (args.action === "status") return swarmResult({ ...swarmStatus(board, controls, ctx), ...choices });
+					return swarmResult({
+						...choices,
+						models: ctx.modelRegistry.getAvailable().map((m) => `${m.provider}/${m.id}`),
+					});
+				}
 				case "title": {
 					if (!coordinator || !args.title?.trim())
 						throw new Error("Only the coordinator can set a nonempty title");
@@ -220,16 +229,12 @@ export function swarmTool(pi: ExtensionAPI, controls: Controls, actor = "coordin
 					return swarmResult({ killed: await controls.retire(name, board) });
 				}
 				case "model": {
-					const target = name || actor;
+					const target = name?.replace(/^@/, "") || actor;
 					const binding = board.getMember(target);
 					if (!coordinator && actor !== target && binding?.added_by !== actor)
 						throw new Error("You may switch only yourself or your own helpers");
-					const id = args.model?.trim();
-					const candidates = id
-						? ctx.modelRegistry.getAll().filter((m) => m.id === id || `${m.provider}/${m.id}` === id)
-						: [ctx.model];
-					const model = candidates.length === 1 ? candidates[0] : undefined;
-					if (!model) throw new Error(`Unknown or ambiguous model: ${id}. Use swarm action models.`);
+					if (!args.model?.trim()) throw new Error("Specify a model ID. Use swarm action models for choices.");
+					const model = resolveAgentModel(ctx, args.model.trim());
 					if (!ctx.modelRegistry.hasConfiguredAuth(model))
 						throw new Error(`No configured credentials for ${model.provider}`);
 					const desired = `${model.provider}/${model.id}`;
@@ -239,22 +244,25 @@ export function swarmTool(pi: ExtensionAPI, controls: Controls, actor = "coordin
 						return swarmResult({ member: target, desired_model: desired, applied_model: desired });
 					}
 					const record = binding?.agent_id ? controls.records.get(binding.agent_id) : undefined;
-					if (
-						!record ||
-						binding?.killed ||
-						record.swarm !== target ||
-						(target !== actor && ["running", "queued"].includes(record.status))
-					)
-						throw new Error("Model changes require an idle, resumable Swarm member");
-					record.desiredModel = desired;
-					controls.save(record);
+					if (!record || binding?.killed || record.swarm !== target)
+						throw new Error(`Unknown or retired member: ${target}`);
+					if (!coordinator && waitingForModel(record))
+						throw new Error("Only the coordinator can resume a model failure");
+					const resume = waitingForModel(record);
+					await controls.changeModel(record, desired, ctx, board);
+					const current = controls.records.get(record.id) ?? record;
+					const timing = resume
+						? "resuming"
+						: ["running", "queued"].includes(record.status)
+							? "next request"
+							: "next activation";
 					recordActivity(pi, {
 						action: "model",
 						actor,
 						targets: actor === target ? undefined : [target],
-						text: `${desired} · next activation`,
+						text: `${desired} · ${timing}`,
 					});
-					return swarmResult({ member: target, desired_model: desired, applied_model: record.model });
+					return swarmResult({ member: target, desired_model: desired, applied_model: current.model, timing });
 				}
 				case "channel": {
 					if (!args.op) throw new Error("Specify a channel op");
@@ -368,7 +376,7 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 		label: "Swarm model",
 		executionMode: "sequential",
 		description:
-			"List available provider/model IDs with no arguments. Set member and model to switch a waiting or failed native member on its next activation, preserving the transcript.",
+			"List available provider/model IDs and model pool preferences with no arguments. Set member and model to switch only that member. Running and queued work continues. A member awaiting a model decision resumes immediately. A normal board waiter uses the choice on its next wake.",
 		parameters: Type.Object({ member: Type.Optional(member), model: Type.Optional(Type.String({ minLength: 1 })) }),
 		async execute(id, args, signal, update, ctx) {
 			if (!args.member && !args.model) return management.execute(id, { action: "models" }, signal, update, ctx);
@@ -392,7 +400,7 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 		label: "Resume Swarm delivery",
 		executionMode: "sequential",
 		description:
-			"Redeliver unread matching posts to parked members after an interruption. Specify member to explicitly resume one interrupted or failed run after reviewing side effects.",
+			"Redeliver unread handoffs. Specify member to retry a paused model request or resume an interrupted or failed run after reviewing side effects. Omit member to leave model decisions pending.",
 		parameters: Type.Object({ member: Type.Optional(member) }),
 		async execute(_id, args, signal, _update, ctx) {
 			const board = await controls.board(ctx);
@@ -414,7 +422,7 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 						`Swarm #${state.head} ${state.title ?? ""}`,
 						...state.members.map(
 							(member) =>
-								`${member.name} · ${member.status} · read #${member.last_read_seq}${member.issue ? ` · ${member.issue}` : ""}`,
+								`${member.name} · ${member.status}${member.model ? ` · ${member.model}` : ""} · read #${member.last_read_seq}${member.issue ? ` · ${member.issue}` : ""}`,
 						),
 					].join("\n"),
 					"info",
@@ -448,10 +456,19 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 					: undefined;
 				const objective = template ? rest.join(" ") : args.trim();
 				if (!objective) throw new Error(`Usage: /swarm ${command} <objective>`);
+				const { coordinatorModel, modelPool } = swarmPreferences(pi);
+				if (coordinatorModel) {
+					const model = resolveAgentModel(ctx, coordinatorModel);
+					if ((model.id !== ctx.model?.id || model.provider !== ctx.model.provider) && !(await pi.setModel(model)))
+						throw new Error(`Cannot switch Swarm coordinator to ${model.provider}/${model.id}`);
+				}
 				controls.begin(objective);
 				const guide = ["swarm", "swarm-sizing", "swarm-coordination", "swarm-pane"] as const;
+				const preferences = modelPool
+					? `Model pool preferences for member selection only (check swarm action models for current IDs):\n${modelPool}\n\n`
+					: "";
 				pi.sendUserMessage(
-					`${guide.map(swarmInstructions).join("\n\n")}\n\n${template ?? ""}\nObjective: ${objective}`,
+					`${guide.map(swarmInstructions).join("\n\n")}\n\n${preferences}${template ?? ""}\nObjective: ${objective}`,
 					{ deliverAs: "steer" },
 				);
 				return;

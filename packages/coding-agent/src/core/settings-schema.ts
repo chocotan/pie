@@ -1,4 +1,5 @@
 import { type Static, type TSchemaOptions, Type } from "typebox";
+import { Guard } from "typebox/guard";
 import { ModelThinkingLevelSchema } from "./pi-ai-schemas.ts";
 import { SETTINGS_DEFAULTS } from "./settings-defaults.ts";
 
@@ -146,6 +147,35 @@ const WarningSettingsSchema = Type.Object({
 	anthropicExtraUsage: Type.Optional(Type.Boolean({ default: SETTINGS_DEFAULTS.warnings.anthropicExtraUsage })),
 });
 
+export const SWARM_MODEL_POOL_MAX_LENGTH = 4096;
+
+export function isSwarmModelPool(value: unknown): value is string {
+	return typeof value === "string" && Guard.IsMaxLength(value, SWARM_MODEL_POOL_MAX_LENGTH);
+}
+
+const SwarmSettingsSchema = Type.Object({
+	coordinatorModel: Type.Optional(
+		Type.String({
+			pattern: "\\S",
+			description:
+				"Model for the Swarm coordinator as provider/modelId or an unambiguous model ID. Applied when a Swarm objective starts. Omit to keep the session model.",
+		}),
+	),
+	memberModel: Type.Optional(
+		Type.String({
+			pattern: "\\S",
+			description:
+				"Default model for Swarm members other than the coordinator. Explicit member models and profile definitions override it; omit to inherit the coordinator.",
+		}),
+	),
+	modelPool: Type.Optional(
+		Type.String({
+			maxLength: SWARM_MODEL_POOL_MAX_LENGTH,
+			description: "Natural-language rules for choosing Swarm models. Leave blank to clear the rules.",
+		}),
+	),
+});
+
 const NoticeSettingsSchema = Type.Object({
 	cacheMisses: Type.Optional(
 		Type.Boolean({
@@ -289,6 +319,7 @@ export const SettingsSchema = Type.Object(
 					'Summary model used by builtin:compact-model as "provider/modelId"; null uses the session model.',
 			}),
 		),
+		swarm: Type.Optional(SwarmSettingsSchema),
 		branchSummary: Type.Optional(BranchSummarySettingsSchema),
 		retry: Type.Optional(RetrySettingsSchema),
 		hideThinkingBlock: Type.Optional(Type.Boolean({ default: SETTINGS_DEFAULTS.hideThinkingBlock })),
@@ -518,6 +549,7 @@ export type MermaidRenderingMode = NonNullable<Static<typeof MarkdownSettingsSch
 export interface MarkdownSettings extends Static<typeof MarkdownSettingsSchema> {}
 export interface WarningSettings extends Static<typeof WarningSettingsSchema> {}
 export interface NoticeSettings extends Static<typeof NoticeSettingsSchema> {}
+export interface SwarmSettings extends Static<typeof SwarmSettingsSchema> {}
 export type CodemodeMode = Static<typeof CodemodeModeSchema>;
 export interface CodemodeSettings extends Static<typeof CodemodeSettingsSchema> {}
 export type DefaultProjectTrust = NonNullable<SettingsInput["defaultProjectTrust"]>;

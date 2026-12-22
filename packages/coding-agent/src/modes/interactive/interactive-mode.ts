@@ -5442,9 +5442,13 @@ export class InteractiveMode {
 			const defaultModel = defaultProvider && defaultModelId ? `${defaultProvider}/${defaultModelId}` : "not set";
 			selector = new SettingsSelectorComponent(
 				{
+					tui: this.ui,
 					autoCompact: this.session.autoCompactionEnabled,
 					watchdogModel: this.settingsManager.getWatchdogModel(),
 					compactModel: this.settingsManager.getCompactModel(),
+					swarmCoordinatorModel: this.settingsManager.getSwarmCoordinatorModel(),
+					swarmMemberModel: this.settingsManager.getSwarmMemberModel(),
+					swarmModelPool: this.settingsManager.getSwarmModelPool(),
 					defaultModel,
 					currentModel: this.session.model,
 					availableDefaultModels: this.session.modelRuntime.getAvailableSnapshot(),
@@ -5497,6 +5501,15 @@ export class InteractiveMode {
 					},
 					onCompactModelChange: (model) => {
 						this.settingsManager.setCompactModel(model);
+					},
+					onSwarmCoordinatorModelChange: (model) => {
+						this.settingsManager.setSwarmCoordinatorModel(model);
+					},
+					onSwarmMemberModelChange: (model) => {
+						this.settingsManager.setSwarmMemberModel(model);
+					},
+					onSwarmModelPoolChange: (rules) => {
+						this.settingsManager.setSwarmModelPool(rules);
 					},
 					onShowImagesChange: (enabled) => {
 						this.settingsManager.setShowImages(enabled);

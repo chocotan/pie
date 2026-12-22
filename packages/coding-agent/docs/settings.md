@@ -13,6 +13,9 @@ Add `"$schema": "https://pi.dev/schemas/settings.schema.json"` to `settings.json
 | `defaultProvider` | string | Automatic | Startup AI provider. |
 | `defaultModel` | string | Automatic | Startup model ID. |
 | `watchdogModel` | string | Watchdog config or main session | Private continuation-check model as `provider/modelId`, optionally with `:thinking`. Select it in `/settings` → **Watchdog model**. Changes apply to the next check. |
+| `swarm.coordinatorModel` | string | Session model | Model for the Swarm coordinator when a Swarm objective starts. Select it in `/settings` → **Swarm coordinator model**. |
+| `swarm.memberModel` | string | Coordinator model | Default model for Swarm members other than the coordinator. Explicit member models and profile definitions override it. Select it in `/settings` → **Swarm member model**. |
+| `swarm.modelPool` | string, up to 4096 characters | None | Natural-language model selection preferences read by the coordinator, such as which model to use for complex, frontend, decision or simple tasks. Select and edit it in `/settings` → **Swarm model pool**. |
 | `defaultThinkingLevel` | `"off" \| "minimal" \| "low" \| "medium" \| "high" \| "xhigh" \| "max"` | `"medium"` | Startup thinking level. |
 | `modelThinkingLevels` | object | None | Per-model startup thinking levels keyed by exact `provider/modelId`. |
 | `thinkingBudgets` | object | Built-in budgets | Token budgets for `minimal`, `low`, `medium`, and `high` thinking levels. |

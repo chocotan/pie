@@ -1,6 +1,8 @@
-import { setKeybindings } from "@earendil-works/pi-tui";
+import { setKeybindings, TuiMainScreen } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
+import { SETTINGS_DEFAULTS } from "../src/core/settings-defaults.ts";
 import {
 	type SettingsCallbacks,
 	type SettingsConfig,
@@ -10,6 +12,40 @@ import { SelectSubmenu } from "../src/modes/interactive/components/settings-subm
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 import { createHarness, type Harness } from "./suite/harness.ts";
+
+function swarmSelector({ settingsManager: manager, models }: Harness) {
+	const config: SettingsConfig = {
+		...SETTINGS_DEFAULTS,
+		...SETTINGS_DEFAULTS.terminal,
+		tui: new TuiMainScreen(new VirtualTerminal()),
+		autoCompact: manager.getCompactionEnabled(),
+		defaultModel: "not set",
+		availableDefaultModels: models,
+		modelThinkingLevels: {},
+		thinkingLevel: "off",
+		availableThinkingLevels: [],
+		currentTheme: "dark",
+		terminalTheme: "dark",
+		availableThemes: [],
+		autoResizeImages: manager.getImageAutoResize(),
+		blockImages: manager.getBlockImages(),
+		httpIdleTimeoutMs: manager.getHttpIdleTimeoutMs(),
+		cacheWarmingMode: manager.getCacheWarmingMode(),
+		mermaidRenderingMode: manager.getMermaidRenderingMode(),
+		showLinkUrls: manager.getShowLinkUrls(),
+		showHardwareCursor: manager.getShowHardwareCursor(),
+		swarmCoordinatorModel: manager.getSwarmCoordinatorModel(),
+		swarmMemberModel: manager.getSwarmMemberModel(),
+		swarmModelPool: manager.getSwarmModelPool(),
+	};
+	const callbacks = {
+		onSwarmCoordinatorModelChange: vi.fn((model: string | undefined) => manager.setSwarmCoordinatorModel(model)),
+		onSwarmMemberModelChange: vi.fn((model: string | undefined) => manager.setSwarmMemberModel(model)),
+		onSwarmModelPoolChange: vi.fn((rules: string | undefined) => manager.setSwarmModelPool(rules)),
+	};
+	const list = new SettingsSelectorComponent(config, callbacks as unknown as SettingsCallbacks).getSettingsList();
+	return { list, ...callbacks };
+}
 
 describe("SettingsSelectorComponent", () => {
 	let harness: Harness | undefined;
@@ -96,6 +132,126 @@ describe("SettingsSelectorComponent", () => {
 		expect(onWatchdogModelChange).toHaveBeenLastCalledWith(undefined);
 		expect(harness.settingsManager.getWatchdogModel()).toBeUndefined();
 		expect(harness.session.model).toBe(main);
+	});
+
+	it("selects and clears Swarm coordinator and member models without switching the session", async () => {
+		harness = await createHarness({ models: [{ id: "main" }, { id: "lead" }, { id: "member" }] });
+		const manager = harness.settingsManager;
+		const sessionModel = harness.session.model;
+		const provider = harness.getModel().provider;
+		const { list, onSwarmCoordinatorModelChange, onSwarmMemberModelChange } = swarmSelector(harness);
+
+		list.selectItem("swarm-coordinator-model");
+		list.handleInput("\r");
+		list.handleInput("\x1b");
+		expect(onSwarmCoordinatorModelChange).not.toHaveBeenCalled();
+		list.handleInput("\r");
+		for (const character of "lead") list.handleInput(character);
+		list.handleInput("\r");
+		expect(onSwarmCoordinatorModelChange).toHaveBeenLastCalledWith(`${provider}/lead`);
+		expect(stripAnsi(list.render(120).join("\n"))).toContain(`${provider}/lead`);
+
+		list.selectItem("swarm-member-model");
+		list.handleInput("\r");
+		for (const character of "member") list.handleInput(character);
+		list.handleInput("\r");
+		expect(onSwarmMemberModelChange).toHaveBeenLastCalledWith(`${provider}/member`);
+		await manager.flush();
+		await manager.reload();
+		expect(manager.getGlobalSettings().swarm).toEqual({
+			coordinatorModel: `${provider}/lead`,
+			memberModel: `${provider}/member`,
+		});
+		expect(harness.session.model).toBe(sessionModel);
+
+		list.selectItem("swarm-coordinator-model");
+		list.handleInput("\r");
+		for (const character of "Session model") list.handleInput(character);
+		list.handleInput("\r");
+		expect(onSwarmCoordinatorModelChange).toHaveBeenLastCalledWith(undefined);
+
+		list.selectItem("swarm-member-model");
+		list.handleInput("\r");
+		for (const character of "Inherit coordinator") list.handleInput(character);
+		list.handleInput("\r");
+		expect(onSwarmMemberModelChange).toHaveBeenLastCalledWith(undefined);
+		await manager.flush();
+		await manager.reload();
+		expect(manager.getGlobalSettings().swarm).toBeUndefined();
+		expect(harness.session.model).toBe(sessionModel);
+
+		expect(() => manager.setSwarmCoordinatorModel("  ")).toThrow("Invalid swarm.coordinatorModel setting");
+		expect(() => manager.setSwarmMemberModel("")).toThrow("Invalid swarm.memberModel setting");
+	});
+
+	it("searches for the Swarm model pool, inserts model IDs and edits multiline rules without saving on cancel", async () => {
+		harness = await createHarness({
+			models: [{ id: "main" }, { id: "lead" }, { id: "fast" }, { id: "vendor/reviewer" }],
+			settings: { swarm: { coordinatorModel: "faux/lead", memberModel: "faux/fast" } },
+		});
+		const manager = harness.settingsManager;
+		const { list, onSwarmModelPoolChange } = swarmSelector(harness);
+		for (const key of "Swarm model pool") list.handleInput(key);
+		list.handleInput("\r");
+		expect(stripAnsi(list.render(100).join("\n"))).toContain("faux/fast");
+		list.handleInput("\x1b[200~简单任务用 faux/fast。\r\n复杂任务由主理人拆分。\x1b[201~");
+		list.handleInput("\n");
+		for (const key of "代码审查用 ") list.handleInput(key);
+		list.handleInput("\t");
+		list.handleInput("\x1b");
+		expect(onSwarmModelPoolChange).not.toHaveBeenCalled();
+		list.handleInput("\t");
+		for (const key of "vendor/reviewer") list.handleInput(key);
+		expect(stripAnsi(list.render(100).join("\n"))).toContain("faux/vendor/reviewer");
+		list.handleInput("\r");
+		expect(onSwarmModelPoolChange).not.toHaveBeenCalled();
+		list.handleInput("\r");
+		const rules = "简单任务用 faux/fast。\n复杂任务由主理人拆分。\n代码审查用 faux/vendor/reviewer";
+		expect(onSwarmModelPoolChange).toHaveBeenCalledExactlyOnceWith(rules);
+		expect(stripAnsi(list.render(100).join("\n"))).toContain("configured");
+
+		list.handleInput("\r");
+		list.handleInput("。无需联网。");
+		list.handleInput("\x1b");
+		expect(onSwarmModelPoolChange).toHaveBeenCalledTimes(1);
+		list.handleInput("\r");
+		list.handleInput("。");
+		list.handleInput("\r");
+		await manager.reload();
+		expect(manager.getSwarmModelPool()).toBe(`${rules}。`);
+
+		const reopened = swarmSelector(harness).list;
+		reopened.selectItem("swarm-model-pool");
+		reopened.handleInput("\r");
+		expect(stripAnsi(reopened.render(100).join("\n"))).toContain("代码审查用 faux/vendor/reviewer。");
+		reopened.handleInput("\x18"); // Clear the draft, then cancel.
+		reopened.handleInput("\x1b");
+		expect(manager.getSwarmModelPool()).toBe(`${rules}。`);
+		reopened.handleInput("\r");
+		reopened.handleInput("\x18");
+		reopened.handleInput("　 ");
+		reopened.handleInput("\r");
+		await manager.reload();
+		expect(manager.getGlobalSettings().swarm).toEqual({ coordinatorModel: "faux/lead", memberModel: "faux/fast" });
+		expect(stripAnsi(reopened.render(100).join("\n"))).toContain("not set");
+	});
+
+	it("checks expanded paste length and keeps the Swarm model pool editor open for corrections", async () => {
+		harness = await createHarness({ models: [{ id: "main" }] });
+		const { list, onSwarmModelPoolChange } = swarmSelector(harness);
+		const limit = "规".repeat(4096);
+		list.selectItem("swarm-model-pool");
+		list.handleInput("\r");
+		list.handleInput(`\x1b[200~${limit}则\x1b[201~`);
+		list.handleInput("\r");
+		expect(onSwarmModelPoolChange).not.toHaveBeenCalled();
+		expect(stripAnsi(list.render(80).join("\n"))).toContain("4096");
+		list.handleInput("\x18");
+		list.handleInput(`\x1b[200~${limit}\x1b[201~`);
+		list.handleInput("\r");
+		expect(onSwarmModelPoolChange).toHaveBeenCalledExactlyOnceWith(limit);
+		await harness.settingsManager.reload();
+		expect(harness.settingsManager.getSwarmModelPool()).toBe(limit);
 	});
 
 	it("keeps a configured watchdog model with a thinking suffix selectable when unavailable", () => {
