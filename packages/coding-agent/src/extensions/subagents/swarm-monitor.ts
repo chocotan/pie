@@ -184,6 +184,7 @@ function inspect(
 		if (
 			author !== coordinator &&
 			post.seq > coordinator.last_read_seq &&
+			!coordinator.read_ahead?.includes(post.seq) &&
 			(!routes.length || routes.includes(coordinator.name))
 		) {
 			unread.push(post);

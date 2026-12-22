@@ -130,6 +130,30 @@ describe("Native Swarm actions", () => {
 		expect(board.getMember("reader")?.last_read_seq).toBe(2);
 	});
 
+	it("reconciles old channel reads and tolerates a stale, ahead or omitted wait cursor", async () => {
+		const board = await SwarmBoard.open(directory);
+		await board.ensureMember("coordinator", "coordinator");
+		await board.ensureMember("author", "worker");
+		const { post: missed } = await board.append("author", "@coordinator missed");
+		const { post: seen } = await board.append("author", "@coordinator seen");
+		h.sessionManager.appendMessage({
+			role: "toolResult",
+			toolName: "read_board",
+			toolCallId: "old-read",
+			content: [],
+			isError: false,
+			timestamp: Date.now(),
+			details: { posts: [seen], lastReadSeq: 0, head: 2 },
+		});
+		expect(await execute("swarm_wait", { since: 289 })).toMatchObject({ status: "NOT_DONE", matching: missed });
+		expect(await execute("read_board", { channel: "main", since: 0, limit: 1 })).toMatchObject({
+			lastReadSeq: 2,
+			posts: [missed],
+		});
+		for (const args of [{ since: 0 }, { since: 289 }, {}])
+			expect(await execute("swarm_wait", args)).toMatchObject({ status: "DONE", since: 2 });
+	});
+
 	it("parks the coordinator and wakes it exactly once for a worker handoff", async () => {
 		h.setResponses([call("swarm_wait", { since: 0 })]);
 		await h.session.prompt("Wait for the next handoff");

@@ -42,7 +42,7 @@ describe("SwarmBoard", () => {
 		expect(reply).toMatchObject({ duplicate: false, post: { seq: 2, agent: "worker" } });
 		expect((await board.read("worker", 1)).lastReadSeq).toBe(0);
 		expect((await board.read("worker", 2)).lastReadSeq).toBe(0);
-		expect(await board.requestWait("worker", 0, true)).toMatchObject({ kind: "blocked", post: { seq: 1 } });
+		expect(await board.requestWait("worker", true)).toMatchObject({ kind: "blocked", post: { seq: 1 } });
 		expect(board.getMember("worker")?.last_park_blocked_seq).toBe(1);
 	});
 
@@ -75,7 +75,7 @@ describe("SwarmBoard", () => {
 		await board.append("coordinator", "@worker first");
 		await board.read("worker");
 		await board.append("coordinator", "@someone-else noise");
-		expect(await board.requestWait("worker", 1, true)).toMatchObject({ kind: "waiting", since: 1, head: 2 });
+		expect(await board.requestWait("worker", true)).toMatchObject({ kind: "waiting", since: 1, head: 2 });
 		await board.append("coordinator", "@worker wake up");
 		expect(await board.checkWait("worker")).toMatchObject({
 			kind: "blocked",
@@ -85,8 +85,7 @@ describe("SwarmBoard", () => {
 		await board.clearWait("worker");
 		expect(await board.checkWait("worker")).toEqual({ kind: "none", head: 3 });
 		await board.read("worker");
-		await expect(board.requestWait("worker", 1, true)).rejects.toThrow("does not equal last_read_seq");
-		expect(await board.requestWait("worker", 3, true)).toMatchObject({ kind: "waiting" });
+		expect(await board.requestWait("worker", true)).toMatchObject({ kind: "waiting" });
 		await board.append("worker", "my own post");
 		expect(await board.checkWait("worker")).toMatchObject({ kind: "waiting", head: 4 });
 	});
@@ -94,7 +93,7 @@ describe("SwarmBoard", () => {
 	it("supports anything-wait, excludes the author, and clears waits on kill", async () => {
 		await board.append("coordinator", "unaddressed update");
 		await board.read("worker");
-		await board.requestWait("worker", 1, false);
+		await board.requestWait("worker", false);
 		await board.append("worker", "own progress");
 		expect(await board.checkWait("worker")).toMatchObject({ kind: "waiting" });
 		await board.append("coordinator", "another update");
@@ -133,7 +132,7 @@ describe("SwarmBoard", () => {
 		expect(reopened.targets(during.post)).toEqual(["worker", "other"]);
 		expect(reopened.targets(after.post)).toEqual(["worker", "other"]);
 		expect(reopened.matchingPost(reopened.getMember("worker")!)).toEqual(after.post);
-		expect(await reopened.requestWait("worker", 0, true)).toMatchObject({ kind: "blocked", post: after.post });
+		expect(await reopened.requestWait("worker", true)).toMatchObject({ kind: "blocked", post: after.post });
 		expect((await reopened.read("worker")).posts.filter((p) => !p.kind)).toEqual([
 			before.post,
 			during.post,
@@ -191,7 +190,7 @@ describe("SwarmBoard", () => {
 			expect(reopened.shouldWake(post, reopened.getMember(name)!)).toBe(true);
 			expect((await reopened.read(name)).posts).toEqual(reopened.allPosts());
 		}
-		expect(await reopened.requestWait("other", 0, true)).toMatchObject({ kind: "blocked", post });
+		expect(await reopened.requestWait("other", true)).toMatchObject({ kind: "blocked", post });
 		expect((await reopened.read("other")).posts.filter((p) => !p.kind)).toEqual([post]);
 		expect((await reopened.read("monitor-tools")).posts).toEqual([]);
 	});
@@ -200,10 +199,10 @@ describe("SwarmBoard", () => {
 		await board.channel("coordinator", "create", "build");
 		const before = await board.append("coordinator", "@#build", "a", undefined, "build");
 		await board.ensureMember("monitor", "worker", "coordinator");
-		expect(await board.requestWait("monitor", 0, false)).toMatchObject({ kind: "waiting" });
+		expect(await board.requestWait("monitor", false)).toMatchObject({ kind: "waiting" });
 		await board.clearWait("monitor");
 		await board.ensureMember("observer", "worker");
-		await board.requestWait("observer", 0, false);
+		await board.requestWait("observer", false);
 		const stall = await board.append("monitor", "@worker [stall] check #2");
 		expect(board.shouldWake(stall.post, board.getMember("observer")!)).toBe(false);
 		expect((await board.read("observer")).posts).toEqual([stall.post]);
@@ -331,34 +330,46 @@ describe("SwarmBoard", () => {
 		const earlier = await board.append("coordinator", "earlier", "a", undefined, "build");
 		const second = await board.append("coordinator", "second");
 		const later = await board.append("coordinator", "later", "b", undefined, "build");
-		expect(await board.read("worker", 0, 1, "main")).toEqual({ posts: [first.post], head: 5, lastReadSeq: 0 });
+		expect(await board.read("worker", 0, 1, "main")).toEqual({ posts: [first.post], head: 5, lastReadSeq: 3 });
 		expect(await board.read("worker", first.post.seq, 1, "main")).toEqual({
 			posts: [second.post],
 			head: 5,
-			lastReadSeq: 0,
+			lastReadSeq: 5,
 		});
 		expect(await board.read("worker", 0, 10, "build")).toEqual({
 			posts: [created, earlier.post, later.post],
 			head: 5,
-			lastReadSeq: 0,
+			lastReadSeq: 5,
 		});
-		expect(await board.read("worker", 0, 1)).toEqual({ posts: [first.post], head: 5, lastReadSeq: 3 });
+		expect(await board.read("worker", 0, 1)).toEqual({ posts: [first.post], head: 5, lastReadSeq: 5 });
 		expect(await board.read("worker", undefined, 10, "*")).toEqual({
 			posts: board.allPosts(),
 			head: 5,
-			lastReadSeq: 3,
+			lastReadSeq: 5,
 		});
 		expect(await board.read("worker", earlier.post.seq, 1, "*")).toEqual({
 			posts: [second.post],
 			head: 5,
-			lastReadSeq: 3,
+			lastReadSeq: 5,
 		});
 		await expect(board.read("worker", 0, 10, "missing")).rejects.toThrow(/unknown/i);
-		expect(await board.read("worker")).toEqual({ posts: [second.post], head: 5, lastReadSeq: 5 });
+		expect(await board.read("worker")).toEqual({ posts: [], head: 5, lastReadSeq: 5 });
+	});
+
+	it("tracks a channel read beyond an unread handoff across restart without skipping the gap", async () => {
+		await board.channel("coordinator", "create", "build");
+		const missed = await board.append("coordinator", "@worker review", "early", undefined, "build");
+		await board.append("coordinator", "@worker update");
+		expect((await board.read("worker", 2, 1, "main")).lastReadSeq).toBe(1);
+		const reopened = await SwarmBoard.open(directory);
+		expect(await reopened.requestWait("worker", true)).toMatchObject({ kind: "blocked", post: missed.post });
+		expect(await reopened.read("worker")).toMatchObject({ posts: [missed.post], lastReadSeq: 3 });
+		expect(await reopened.requestWait("worker", true)).toMatchObject({ kind: "waiting", since: 3 });
+		expect(reopened.getMember("worker")?.read_ahead).toBeUndefined();
 	});
 
 	it("does not let hidden posts, control frames or briefs trip an anything wait", async () => {
-		await board.requestWait("worker", 0, false);
+		await board.requestWait("worker", false);
 		await board.channel("coordinator", "create", "build");
 		await board.append("coordinator", "unaddressed", "a", undefined, "build");
 		await board.ensureMember("other", "worker");

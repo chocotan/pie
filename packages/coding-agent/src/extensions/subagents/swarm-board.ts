@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import lockfile from "proper-lockfile";
 import { type Static, Type } from "typebox";
 import { Compile } from "typebox/compile";
+import type { SessionEntry } from "../../core/session-manager.ts";
 
 const actionSchema = Type.Union([
 	Type.Literal("create"),
@@ -43,6 +44,7 @@ const memberSchema = Type.Object({
 	joined_seq: Type.Optional(Type.Integer({ minimum: 0 })),
 	stopped_seq: Type.Optional(Type.Integer({ minimum: 0 })),
 	last_read_seq: Type.Integer({ minimum: 0 }),
+	read_ahead: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }))),
 	last_nudged_seq: Type.Integer({ minimum: 0 }),
 	last_post_seq: Type.Integer({ minimum: 0 }),
 	last_park_blocked_seq: Type.Integer({ minimum: 0 }),
@@ -55,6 +57,7 @@ const anchorSchema = Compile(
 	Type.Object({ version: Type.Literal(1), backend: Type.Literal("local"), swarm_id: Type.String() }),
 );
 const validatePost = Compile(postSchema);
+const readResult = Compile(Type.Object({ posts: Type.Array(postSchema) }));
 
 export type SwarmPost = Static<typeof postSchema>;
 export type SwarmMember = Static<typeof memberSchema>;
@@ -122,7 +125,7 @@ export class SwarmBoard {
 		this.members = Object.assign(Object.create(null), members);
 	}
 
-	static async open(directory: string): Promise<SwarmBoard> {
+	static async open(directory: string, branch?: readonly SessionEntry[]): Promise<SwarmBoard> {
 		await fs.mkdir(directory, { recursive: true, mode: 0o700 });
 		return withBoardLock(directory, async () => {
 			const anchorPath = join(directory, "swarm.json");
@@ -138,6 +141,37 @@ export class SwarmBoard {
 				await readOptional(join(directory, "members.json")),
 			);
 			for (const post of posts) board.record(post, board.route(post));
+			const lead = board.members.coordinator;
+			if (branch && lead && lead.last_read_seq < board.head && !lead.read_ahead) {
+				// Old channel lookups left no cursor. Only credit matching results on this branch.
+				const seen = new Set<number>();
+				const bySeq = new Map(posts.map((post) => [post.seq, post]));
+				for (const entry of branch) {
+					if (
+						entry.type !== "message" ||
+						entry.message.role !== "toolResult" ||
+						entry.message.toolName !== "read_board" ||
+						entry.message.isError
+					)
+						continue;
+					const result: unknown = entry.message.details;
+					if (!readResult.Check(result)) continue;
+					for (const post of result.posts) {
+						const saved = bySeq.get(post.seq);
+						if (
+							saved &&
+							post.seq > lead.last_read_seq &&
+							saved.agent === post.agent &&
+							saved.time === post.time &&
+							saved.text === post.text &&
+							saved.channel === post.channel &&
+							saved.request_id === post.request_id
+						)
+							seen.add(post.seq);
+					}
+				}
+				if (seen.size) board.advanceRead(lead, seen);
+			}
 			return board;
 		});
 	}
@@ -310,6 +344,17 @@ export class SwarmBoard {
 		});
 	}
 
+	// A lookup may read past a gap. Only collapse the prefix once every visible post in it was returned.
+	private advanceRead(member: SwarmMember, seen: Set<number>) {
+		for (const post of this.posts) {
+			if (post.seq <= member.last_read_seq) continue;
+			if (!seen.delete(post.seq) && this.visible(post, member)) break;
+			member.last_read_seq = post.seq;
+		}
+		if (seen.size) member.read_ahead = [...seen];
+		else delete member.read_ahead;
+	}
+
 	async read(
 		agent: string,
 		since?: number,
@@ -326,38 +371,31 @@ export class SwarmBoard {
 				throw new Error(`Unknown Swarm channel: ${channel}`);
 			const posts: SwarmPost[] = [];
 			let bytes = 0;
-			let end = start;
+			const seen = new Set(member.read_ahead);
+			const previous = seen.size;
 			for (const post of this.posts) {
-				if (post.seq <= start) continue;
+				if (post.seq <= start || (since === undefined && channel === undefined && seen.has(post.seq))) continue;
 				if (channel !== undefined && channel !== "*" && (post.channel ?? "main") !== channel) continue;
 				if (channel !== undefined || this.visible(post, member)) {
 					if (posts.length === limit) break;
 					bytes += Buffer.byteLength(JSON.stringify(post)) + 1;
 					if (posts.length && bytes > 48 * 1024) break;
 					posts.push({ ...post });
+					if (post.seq > member.last_read_seq) seen.add(post.seq);
 				}
-				end = post.seq;
 			}
-			// Invisible frames can be crossed permanently. A filter or a jump cannot acknowledge gaps.
-			if (channel === undefined && start <= member.last_read_seq && end > member.last_read_seq) {
-				member.last_read_seq = end;
-				await this.persistMembers(member);
-			}
+			const changed = seen.size !== previous;
+			const cursor = member.last_read_seq;
+			this.advanceRead(member, seen);
+			if (changed || cursor !== member.last_read_seq) await this.persistMembers(member);
 			return { posts, head: this.head, lastReadSeq: member.last_read_seq };
 		});
 	}
 
-	async requestWait(
-		agent: string,
-		since: number,
-		mentionsOnly: boolean,
-	): Promise<Exclude<SwarmWait, { kind: "none" }>> {
+	async requestWait(agent: string, mentionsOnly: boolean): Promise<Exclude<SwarmWait, { kind: "none" }>> {
 		return this.serial(async () => {
 			const member = this.requireMember(agent);
-			if (since !== member.last_read_seq)
-				throw new Error(
-					`Wait cursor ${since} does not equal last_read_seq ${member.last_read_seq}; call read_board first`,
-				);
+			const since = member.last_read_seq;
 			member.wait_since = since;
 			member.mentions_only = mentionsOnly;
 			const match = this.matchingPost(member);
@@ -430,7 +468,7 @@ export class SwarmBoard {
 		const current = this.members[member.name];
 		if (!current || current.killed || member.killed || post.kind || post.agent === member.name) return false;
 		const since = Math.max(current.joined_seq ?? 0, current.last_read_seq, member.last_read_seq);
-		if (post.seq <= since || !this.visible(post, current)) return false;
+		if (post.seq <= since || current.read_ahead?.includes(post.seq) || !this.visible(post, current)) return false;
 		return (
 			(post.agent !== "monitor" && member.wait_since !== undefined && !member.mentions_only) ||
 			this.routes.get(post.seq)!.targets.has(member.name)

@@ -9,12 +9,12 @@
 
 ### Added
 
-- Native subagents can send a progress report or question to the main session with `send_parent_message` before finishing.
+- Native subagents and agy ACP sessions with HTTP MCP support can send a progress report or question to the main session with `send_parent_message` before finishing.
 - `/swarm <objective>` coordinates named native agents with channel-aware handoffs, saved sessions, read-only verification, model changes, forks, dependent tasks and optional Git worktrees or independent clones. Waiting releases execution slots without model polling.
 - Swarm supports unlimited wakeups and broadcasts, deterministic stall checks, explicit recovery and group stop. The TUI shows Overview, Board, Members and Graph with post links and timeline replay.
 - Swarm ships six guides, a unified `swarm` tool, numbered groups, cross-channel handoffs, direct helpers, outcome plans and an optional narrator. Teams start directly.
 - `swarm_finish` checks verifier reports against current Git workspace contents. `/swarm status` and `/swarm triage [member]` show progress and offer targeted intervention after missed handoffs or repeated tool failures.
-- Built-in `agy` subagent type and `backend: agy-acp` profiles, connecting `agy acp` with streamed text/thinking, permission dialogs, saved sessions, task tracking, cancellation, and timeouts.
+- Built-in `agy` subagent type and `backend: agy-acp` profiles, with streamed text/thinking, saved sessions, task tracking, cancellation, and timeouts. All agy profiles run `agy acp --dangerously-skip-permissions` and can edit files and run commands without approval. Native subagent permissions stay unchanged. With agy 1.5.0 or later, `steer_subagent` and `/agents` → **Send steering** can guide a running agent in the same ACP session.
 - Session-owned cron notifications with descriptions, `schedule_create`/`schedule_delete` tools, durable schedules, and injected follow-up messages that trigger a turn when idle. Cron work appears as `Cron` rows in the shared Background panel.
 - Searchable **Compaction model** picker in `/settings`, with a **Follow current model** choice and persistent configuration.
 - Built-in `compact-model` plugin with a `compactModel` setting for using a separate model for manual and automatic compaction, preserving the default summary behavior and falling back on failure.
@@ -33,6 +33,7 @@
 - `/settings` now offers **Swarm coordinator model**, **Swarm member model** and a natural-language **Swarm model pool** without manual settings JSON editing. The coordinator uses the pool preferences and live model IDs when assigning tasks. A per-member request can override the default for just that subagent. Running members can switch models without losing their transcript, workspace or task.
 - A Swarm member that exhausts its five model retries now waits for a coordinator decision. The task remains assigned, mentions do not restart it, and the coordinator can switch model, retry the same model or retire the member.
 - Swarm shows assignments, handoffs, changed files and outcomes directly in the conversation. Overview shows goals, member states, elapsed time, task dependencies and linked agents or background jobs.
+- Saved child sessions stay resident between assignments. Swarm wakeups reuse the native session and `Agent.resume` can reuse a live agy ACP process. Idle sessions release their execution slot and close with the parent.
 
 ### Changed
 
@@ -53,6 +54,8 @@
 - `/swarm` now opens the Board post list by default. `/swarm overview`, `/swarm members` and `/swarm graph` remain available as explicit views.
 
 ### Fixed
+
+- Swarm tracks posts read through channel filters and lookups. Waiting uses the saved cursor even when a model supplies a stale post number.
 
 - Swarm ignores old token limits and keeps member usage in the child transcript. Cached input and other token counts can no longer stop a group or prevent new runs.
 - Swarm accepts coordinator context for new members and explicit `inherit` for ordinary tasks. New independent workspaces include local OpenSpec documents and allow reading trusted skills through the parent.
