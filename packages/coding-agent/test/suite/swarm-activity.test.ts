@@ -234,14 +234,19 @@ describe("Swarm activity", () => {
 			);
 			try {
 				const text = view.render(112).map(stripTerminalSequences).join("\n");
+				if (tab === "graph") {
+					expect(text).toContain("Assign");
+					expect(text).toContain("@task-1");
+					expect(text).not.toMatch(/BG Smoke|Agent Examples|Tasks \(|Improve input handling|printf smoke/);
+					continue;
+				}
 				expect(text).toContain("Improve input handling");
 				expect(text).toContain("@task-1");
 				expect(text).toContain("Check edge cases");
 				expect(text).toContain("BG Smoke [completed]");
 				expect(text).toContain("Agent Examples [completed]");
 				expect(text).not.toContain("printf smoke");
-				if (tab === "overview") expect(text).toContain("2/3 completed");
-				else expect(text).toContain("└─ @task-1 [waiting]");
+				expect(text).toContain("2/3 completed");
 			} finally {
 				view.dispose?.();
 			}

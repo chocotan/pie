@@ -32,7 +32,7 @@
 - `/fork-sub <task>` starts a background worker with the current branch's history. `/fork-sub-nohis <task>` starts with a fresh conversation. Both keep the main session active and report back through `/agents`.
 - `/settings` now offers **Swarm coordinator model**, **Swarm member model** and a natural-language **Swarm model pool** without manual settings JSON editing. The coordinator uses the pool preferences and live model IDs when assigning tasks. A per-member request can override the default for just that subagent. Running members can switch models without losing their transcript, workspace or task.
 - A Swarm member that exhausts its five model retries now waits for a coordinator decision. The task remains assigned, mentions do not restart it, and the coordinator can switch model, retry the same model or retire the member.
-- Swarm shows assignments, handoffs, changed files and outcomes directly in the conversation. Overview and Graph show goals, member states, elapsed time, task dependencies and linked agents or background jobs.
+- Swarm shows assignments, handoffs, changed files and outcomes directly in the conversation. Overview shows goals, member states, elapsed time, task dependencies and linked agents or background jobs.
 
 ### Changed
 
@@ -49,7 +49,7 @@
 - The right-hand floating widget stack hides automatically when its width exceeds 60% or its full height exceeds 50% of the terminal. It returns when space permits, preserving manually closed panels; detail overlays and other dialogs are unaffected.
 - Background task and subagent completion notifications now show compact, expandable status summaries instead of transport type names and raw JSON.
 - Background task and subagent completion notifications now steer active runs so the parent can adapt its next step, and `steeringMode` defaults to `all` so simultaneous steering messages are delivered in one model request.
-- `/swarm graph` now draws assignments, handoffs, returns and verification reports in one chronological diagram with clickable post numbers and a compact layout for narrow terminals. The team tree below it shows return paths, recipients and report summaries under each sender.
+- `/swarm graph` now draws assignments, handoffs, returns and verification reports in one chronological diagram with clickable post numbers and a compact layout for narrow terminals.
 - `/swarm` now opens the Board post list by default. `/swarm overview`, `/swarm members` and `/swarm graph` remain available as explicit views.
 
 ### Fixed

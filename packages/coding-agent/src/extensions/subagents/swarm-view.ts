@@ -23,7 +23,7 @@ import { theme } from "../../modes/interactive/theme/theme.ts";
 import type { TaskRecord } from "../tasks/index.ts";
 import type { WorkItem } from "../work-panel.ts";
 import type { SwarmMember, SwarmPost } from "./swarm-board.ts";
-import { teamGraph, teamOverview } from "./swarm-dashboard.ts";
+import { teamOverview } from "./swarm-dashboard.ts";
 import type { SwarmPane } from "./swarm-pane.ts";
 import { sequenceDiagram } from "./swarm-sequence.ts";
 
@@ -354,12 +354,11 @@ export class SwarmView implements Component, Focusable {
 		const live = this.replay === undefined;
 		if (this.tab === "graph") {
 			const last = posts.at(-1);
-			// A board prefix is immutable. Reuse its arrows and return events while member clocks tick.
+			// A board prefix is immutable. Reuse the rendered sequence until a post or width changes.
 			if (!last) this.diagram = undefined;
 			else if (this.diagram?.last !== last || this.diagram.width !== width)
 				this.diagram = { last, width, ...sequenceDiagram(posts, snapshot.targets, width) };
-			const team = teamGraph(snapshot, posts, live, width, this.diagram?.returns);
-			return this.diagram ? [...this.diagram.rows, ...team] : team;
+			return this.diagram?.rows.length ? this.diagram.rows : [];
 		}
 		if (this.tab === "board") {
 			return posts.map((post) => {

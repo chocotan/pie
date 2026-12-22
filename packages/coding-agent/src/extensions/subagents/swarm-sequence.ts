@@ -14,8 +14,6 @@ type Step = {
 	returning: boolean;
 };
 
-export type SwarmReturns = ReadonlyMap<string, readonly Step[]>;
-
 /** Briefs address exactly one new member. Mentions in the instructions are not handoffs. */
 export function briefAssignment(post: SwarmPost) {
 	const match = /^@([a-z][a-z0-9-]*)\s+([\s\S]*)$/.exec(post.text);
@@ -86,8 +84,7 @@ export function sequenceDiagram(
 		steps.push({ seq: post.seq, from, to, label, text, color, returning });
 	}
 	const rows: string[] = [];
-	const returns = new Map<string, Step[]>();
-	if (!steps.length) return { header: "", rows, returns };
+	if (!steps.length) return { header: "", rows };
 	const gutter = Math.max(4, String(steps.at(-1)!.seq).length + 2);
 	const positions = new Map<string, number>();
 	let heading = "";
@@ -104,12 +101,6 @@ export function sequenceDiagram(
 	const header = room >= 12 ? theme.bold(`${"↓".padEnd(gutter)}${heading}  Event    Summary`) : "";
 	if (header) rows.push(header);
 	for (const step of steps) {
-		// Both layouts must agree on the route, including peer replies and the current replay boundary.
-		if (step.returning) {
-			const replies = returns.get(step.from) ?? [];
-			replies.push(step);
-			returns.set(step.from, replies);
-		}
 		const seq = theme.fg("accent", `#${step.seq}`.padEnd(gutter));
 		const tag = theme.fg(step.color, step.label.padEnd(9));
 		if (!header) {
@@ -134,5 +125,5 @@ export function sequenceDiagram(
 			theme.fg("dim", track.slice(right + 1).join(""));
 		rows.push(`${seq}${path}  ${tag}${truncateToWidth(step.text, room, "…")}`);
 	}
-	return { header, rows, returns };
+	return { header, rows };
 }

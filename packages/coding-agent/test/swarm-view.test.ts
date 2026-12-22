@@ -240,7 +240,7 @@ describe("SwarmView", () => {
 	});
 
 	it.each(["dark", "light"])(
-		"shows the live assignment tree, task dependencies and frozen elapsed time in %s mode",
+		"keeps live tasks and elapsed time in Overview and only the sequence in Graph in %s mode",
 		(appearance) => {
 			initTheme(appearance);
 			const { view, text, snapshot, mouse } = setup("overview", 40);
@@ -335,18 +335,14 @@ describe("SwarmView", () => {
 			expect(text()).toContain("32s");
 			mouse("Graph");
 			const graph = text();
-			expect(graph).toMatch(/╭─ @worker .*● running {2}1m 10s/);
-			expect(graph).toContain("├──▶ │ T12 · 修复空格处理");
-			expect(graph).toContain("│      ├──▶ │ 增加边界测试");
-			expect(graph).toContain("│      ╰◀┄┄┄┤ #3 Return → @worker  已添加测试");
+			expect(graph).not.toMatch(/Team flow|Tasks \(|edit parser.ts|1m 10s|T13 ← T12/);
 			expect(graph).toMatch(/@coordinator\s+@worker\s+@test\s+@audit/);
 			expect(graph).toMatch(/#2\s+│\s+●─+▶\s+│\s+Assign\s+增加边界测试/);
 			expect(graph).toMatch(/#3\s+│\s+◀┄+●\s+│\s+Return\s+已添加测试/);
-			expect(graph).toContain("T13 ← T12");
 			const narrow = view.render(42).map(stripTerminalSequences);
 			expect(narrow.every((line) => visibleWidth(line) <= 42)).toBe(true);
-			expect(narrow.join("\n")).toContain("修复空格处理");
-			expect(narrow.join("\n")).toContain("╰◀┄┄ #3 Return → @worker");
+			expect(narrow.join("\n")).toContain("Original brief");
+			expect(narrow.join("\n")).toContain("@test → @worker");
 			expect(narrow.join("\n")).toContain("已添加测试");
 			view.handleInput("\x1b[D");
 			expect(text()).toContain("Replay #3");
