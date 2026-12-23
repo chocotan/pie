@@ -18,6 +18,7 @@ import type { SubagentRecord } from "./index.ts";
 import { recordActivity } from "./swarm-activity.ts";
 import type { SwarmBoard, SwarmPost } from "./swarm-board.ts";
 import { finishSwarm, SwarmReview } from "./swarm-delivery.ts";
+import type { SwarmGoal } from "./swarm-goal.ts";
 import { resolveAgentModel, swarmPreferences, waitingForModel } from "./swarm-models.ts";
 import { SwarmPane } from "./swarm-pane.ts";
 import { type SwarmTab, SwarmView } from "./swarm-view.ts";
@@ -49,6 +50,13 @@ const actions = Type.Object({
 		"review",
 		"verify",
 	] as const),
+	goal_id: Type.Optional(
+		Type.String({
+			minLength: 1,
+			description:
+				"For final acceptance, pass the active goal ID from status on both review and verify. Omit for phase checks.",
+		}),
+	),
 	passed: Type.Optional(Type.Boolean()),
 	evidence: Type.Optional(Type.Integer({ minimum: 1, description: "Number of the author's result post" })),
 	check: Type.Optional(
@@ -83,8 +91,12 @@ export interface Controls {
 		ctx: ExtensionToolContext,
 		requestId?: string,
 		channel?: string,
-		delivery?: { verification?: SwarmPost["verification"]; expectedHead?: number },
+		delivery?: { verification?: SwarmPost["verification"]; expectedHead?: number; expectedGoalId?: string },
 	): Promise<{ post: SwarmPost; head: number; duplicate: boolean; pending: string[]; undelivered: string[] }>;
+	goal(): SwarmGoal | undefined;
+	checkGoal(): void;
+	startGoal(text: string, board: SwarmBoard, ctx: ExtensionContext): void;
+	setGoalStatus(status: "active" | "paused" | "stopped"): void;
 	objective(): string | undefined;
 	begin(objective: string): void;
 	records: Map<string, SubagentRecord>;
@@ -143,6 +155,7 @@ export function swarmMembers(board: SwarmBoard, records: ReadonlyMap<string, Sub
 export function swarmStatus(board: SwarmBoard, controls: Controls, ctx: ExtensionContext) {
 	return {
 		title: controls.objective(),
+		goal: controls.goal(),
 		head: board.head,
 		directory: board.directory,
 		open_board: ctx.mode === "tui" ? "/swarm board" : "",
@@ -289,7 +302,7 @@ export function swarmTool(pi: ExtensionAPI, controls: Controls, actor = "coordin
 					if (!workspace) throw new Error(`No workspace for ${target}`);
 					if (caller.workspaceMode !== "inherit" && caller.workspace !== workspace)
 						throw new Error("Use an inherit verifier to inspect another workspace");
-					const started = await review.begin(target, workspace, board, actor, signal);
+					const started = await review.begin(target, workspace, board, actor, controls, args.goal_id, signal);
 					recordActivity(pi, { action: "reviewing", actor, targets: [target], seq: started.evidence });
 					return swarmResult(started);
 				}
@@ -336,7 +349,7 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 		label: "Check Swarm delivery",
 		executionMode: "sequential",
 		description:
-			"Finish after workers settle and a verifier checks each author workspace. Posts [done] only on success. A genuine blocker instead records an incomplete [blocked] outcome. Keeps members and workspaces.",
+			"Finish only after all goal stages are complete, an independent verifier has accepted the entire goal using goal_id and each author workspace passes review. Never close a goal for a phase milestone. A genuine blocker instead records an incomplete [blocked] outcome. Keeps members and workspaces.",
 		parameters: Type.Object({
 			summary: Type.String({ minLength: 1, maxLength: 4096 }),
 			blocker: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
@@ -408,16 +421,47 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 	});
 	pi.registerCommand("swarm", {
 		description:
-			"Swarm <objective> | overview | board | members | graph | status | triage [member] | monitor | stop [member]",
+			"Swarm <objective> | goal [new objective] | pause | resume | overview | board | members | graph | status | triage [member] | monitor | stop [member]",
 		async handler(args, ctx) {
 			const [command, ...rest] = args.trim().split(/\s+/);
 			const board = await controls.board(ctx);
+			if (command === "goal" || command === "pause" || command === "resume") {
+				const goal = controls.goal();
+				if (command === "goal" && !rest.length) {
+					ctx.ui.notify(
+						goal
+							? `Goal [${goal.status}] ${goal.text}${goal.blocker ? `\n${goal.blocker}` : ""}`
+							: "No Swarm goal",
+						"info",
+					);
+					return;
+				}
+				if (ctx.inputSource === "extension") throw new Error("Only the user may change a Swarm goal");
+				if (command === "goal") {
+					controls.startGoal(rest.join(" "), board, ctx);
+				} else {
+					if (!goal || goal.status === "completed" || goal.status === "stopped")
+						throw new Error("No open Swarm goal. Start with /swarm <objective>.");
+					if (command === "pause") {
+						controls.setGoalStatus("paused");
+						ctx.ui.notify("Swarm dispatch paused. Active workers can finish their current assignments.", "info");
+						return;
+					}
+					controls.setGoalStatus("active");
+				}
+				pi.sendUserMessage(
+					`Continue Swarm goal: ${controls.goal()!.text}\nInspect status, tasks and board evidence. Resume interrupted work by name after checking side effects. Delegate the next ready stage.`,
+					{ deliverAs: "steer" },
+				);
+				return;
+			}
 			if (command === "triage") return controls.triage(ctx, board, rest[0]?.replace(/^@/, ""));
 			if (command === "status") {
 				const state = swarmStatus(board, controls, ctx);
 				ctx.ui.notify(
 					[
 						`Swarm #${state.head} ${state.title ?? ""}`,
+						...(state.goal ? [`Goal [${state.goal.status}] ${state.goal.text}`] : []),
 						...state.members.map(
 							(member) =>
 								`${member.name} · ${member.status}${member.model ? ` · ${member.model}` : ""} · read #${member.last_read_seq}${member.issue ? ` · ${member.issue}` : ""}`,
@@ -428,7 +472,9 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 				return;
 			}
 			if (command === "stop") {
+				if (ctx.inputSource === "extension") throw new Error("Only the user may issue /swarm stop");
 				const names = await controls.retire(rest[0] ?? "all", board);
+				if (!rest.length || rest[0] === "all") controls.setGoalStatus("stopped");
 				ctx.ui.notify(`Stopped: ${names.join(", ") || "none"}. Workspaces retained.`, "info");
 				return;
 			}
@@ -451,13 +497,14 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 					: undefined;
 				const objective = template ? rest.join(" ") : args.trim();
 				if (!objective) throw new Error(`Usage: /swarm ${command} <objective>`);
+				if (ctx.inputSource === "extension") throw new Error("Only the user may start a Swarm goal");
 				const { coordinatorModel, modelPool } = swarmPreferences(pi);
 				if (coordinatorModel) {
 					const model = resolveAgentModel(ctx, coordinatorModel);
 					if ((model.id !== ctx.model?.id || model.provider !== ctx.model.provider) && !(await pi.setModel(model)))
 						throw new Error(`Cannot switch Swarm coordinator to ${model.provider}/${model.id}`);
 				}
-				controls.begin(objective);
+				controls.startGoal(objective, board, ctx);
 				const guide = ["swarm", "swarm-sizing", "swarm-coordination", "swarm-pane"] as const;
 				const preferences = modelPool
 					? `Model pool preferences for member selection only (check swarm action models for current IDs):\n${modelPool}\n\n`
@@ -489,6 +536,7 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 						member.role === "coordinator" ? { ...member, status: ctx.isIdle() ? "waiting" : "working" } : member,
 					),
 					objective: controls.objective(),
+					goal: controls.goal(),
 					targets: board.targets.bind(board),
 				};
 			};

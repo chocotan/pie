@@ -34,9 +34,11 @@
 - A Swarm member that exhausts its five model retries now waits for a coordinator decision. The task remains assigned, mentions do not restart it, and the coordinator can switch model, retry the same model or retire the member.
 - Swarm shows assignments, handoffs, changed files and outcomes directly in the conversation. Overview shows goals, member states, elapsed time, task dependencies and linked agents or background jobs.
 - Saved child sessions stay resident between assignments. Swarm wakeups reuse the native session and `Agent.resume` can reuse a live agy ACP process. Idle sessions release their execution slot and close with the parent.
+- `/swarm <objective>` keeps a persistent user goal across phase changes. Delivery requires completed tasks and an independent check of the final outcome. Idle coordinators receive progress-based reminders. Use `/swarm goal`, `/swarm pause` and `/swarm resume` to manage the goal.
 
 ### Changed
 
+- Swarm coordinator plans proceed directly to assignment by default. The coordinator asks for confirmation only when the user explicitly requests approval before execution.
 - Synced Pi upstream through `e2e2288af` (SDK 1.10.0), preserving Pie's workflow plugins, combined panels and responsive floating-widget visibility.
 - Installation, updates, release metadata and project links now use the renamed `chocotan/pie` GitHub repository.
 - Todo keeps its task status order and removes the oldest completed tasks above ten records while preserving unfinished work. The combined Background panel retains the existing subagent completion cleanup.
@@ -51,7 +53,7 @@
 - Background task and subagent completion notifications now show compact, expandable status summaries instead of transport type names and raw JSON.
 - Background task and subagent completion notifications now steer active runs so the parent can adapt its next step, and `steeringMode` defaults to `all` so simultaneous steering messages are delivered in one model request.
 - `/swarm graph` draws assignments, handoffs, returns and verification reports in one chronological diagram. Crowded teams can page through member columns while keeping the coordinator and timeline visible. Narrow terminals show text routes.
-- `/swarm` now opens the Board post list by default. `/swarm overview`, `/swarm members` and `/swarm graph` remain available as explicit views.
+- `/swarm` opens Board with one line per post in chronological order. Click a row to expand or collapse its full text. `/swarm overview`, `/swarm members` and `/swarm graph` remain available as explicit views.
 
 ### Fixed
 

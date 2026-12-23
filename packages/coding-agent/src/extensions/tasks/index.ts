@@ -50,11 +50,15 @@ function retainTasks(state: TaskState): TaskState {
 	};
 }
 
+export function savedTaskState(data: unknown): Readonly<TaskState> {
+	if (!validateState.Check(data)) throw new Error("Invalid saved task state");
+	return data;
+}
+
 export function readTaskState(manager: ReadonlySessionManager): TaskState {
 	const entry = manager.getBranch().findLast((item) => item.type === "custom" && item.customType === TASK_STATE_ENTRY);
 	if (!entry || entry.type !== "custom") return { nextId: 1, tasks: [] };
-	if (!validateState.Check(entry.data)) throw new Error("Invalid saved task state");
-	return retainTasks(structuredClone(entry.data));
+	return retainTasks(structuredClone(savedTaskState(entry.data)));
 }
 
 const updateSchema = Type.Object({

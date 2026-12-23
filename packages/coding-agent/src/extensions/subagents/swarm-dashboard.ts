@@ -166,10 +166,17 @@ function summary(item: Node): string {
 export function teamOverview(snapshot: SwarmSnapshot, plan: Plan, width: number): string[] {
 	const { nodes, work } = team(snapshot, plan);
 	const rows: string[] = [];
-	const goal = plan ? `${plain(plan.goal.title)} · ${plain(plan.goal.line)}` : plain(snapshot.objective ?? "");
+	const goal = snapshot.goal
+		? plain(snapshot.goal.text)
+		: plan
+			? `${plain(plan.goal.title)} · ${plain(plan.goal.line)}`
+			: plain(snapshot.objective ?? "");
+	const label = snapshot.goal ? `Goal [${snapshot.goal.status}]` : "Goal";
 	if (goal)
-		rows.push(truncateToWidth(`${theme.fg("accent", theme.bold("Goal"))}  ${goal}`, Math.max(1, width * 2 - 4), "…"));
-	if (plan && snapshot.objective && snapshot.objective !== plan.goal.title)
+		rows.push(truncateToWidth(`${theme.fg("accent", theme.bold(label))}  ${goal}`, Math.max(1, width * 2 - 4), "…"));
+	if (snapshot.goal && snapshot.objective && snapshot.objective !== snapshot.goal.text)
+		rows.push(truncateToWidth(theme.fg("muted", `Phase  ${plain(snapshot.objective)}`), width, "…"));
+	if (!snapshot.goal && plan && snapshot.objective && snapshot.objective !== plan.goal.title)
 		rows.push(truncateToWidth(theme.fg("muted", `Objective  ${plain(snapshot.objective)}`), width, "…"));
 	if (work?.tasks.length) {
 		const total = work.tasks.length;

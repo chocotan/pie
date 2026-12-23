@@ -14,7 +14,6 @@ import {
 	type TuiMouseEventResult,
 	truncateToWidth,
 	visibleWidth,
-	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { highlightHover } from "../../modes/interactive/components/hover-style.ts";
 import { keyHint, keyText } from "../../modes/interactive/components/keybinding-hints.ts";
@@ -24,6 +23,7 @@ import type { TaskRecord } from "../tasks/index.ts";
 import type { WorkItem } from "../work-panel.ts";
 import type { SwarmMember, SwarmPost } from "./swarm-board.ts";
 import { teamOverview } from "./swarm-dashboard.ts";
+import type { SwarmGoal } from "./swarm-goal.ts";
 import type { SwarmPane } from "./swarm-pane.ts";
 import { sequenceDiagram } from "./swarm-sequence.ts";
 
@@ -47,12 +47,12 @@ export interface SwarmSnapshot {
 	})[];
 	targets: (post: SwarmPost) => readonly string[];
 	objective?: string;
+	goal?: SwarmGoal;
 	pane?: SwarmPane;
 	work?: () => { tasks: readonly TaskRecord[]; items: readonly WorkItem[] };
 }
 
 const tabs: SwarmTab[] = ["overview", "board", "members", "graph"];
-const previewLines = 5;
 type PostRange = { seq: number; start: number; end: number };
 type Action = SwarmTab | "close" | "back" | "forward" | "live" | "jump" | "prevMembers" | "nextMembers";
 
@@ -155,11 +155,9 @@ export class SwarmView implements Component, Focusable {
 	private readonly body = new Container();
 	private readonly blocks: Text[] = [];
 	private readonly expanded = new Set<number>();
-	private readonly previews = new WeakMap<
-		SwarmPost,
-		{ width: number; text: string; preview: string; hidden: number }
-	>();
+	private readonly previews = new WeakMap<SwarmPost, { clock: string; text: string; summary: string }>();
 	private readonly foldable: PostRange[] = [];
+	private chronological?: { last: SwarmPost; posts: SwarmPost[] };
 	private diagram?: { last: SwarmPost; width: number } & ReturnType<typeof sequenceDiagram>;
 	private memberPage = 0;
 	private hoveredPost?: number;
@@ -346,7 +344,9 @@ export class SwarmView implements Component, Focusable {
 			if (x < start || x >= start + match[0].length) continue;
 			if (event.type === "press") return { handled: true, render: false };
 			if (event.type !== "click") return undefined;
-			this.jump(Number(match[0].slice(1)));
+			const seq = Number(match[0].slice(1));
+			if (post?.seq === seq) this.togglePost(post);
+			else this.jump(seq);
 			return { handled: true };
 		}
 		if (post && event.type === "press") return { handled: true, render: false };
@@ -374,29 +374,35 @@ export class SwarmView implements Component, Focusable {
 		}
 		if (this.tab === "board") {
 			return posts.map((post) => {
-				const selected = post.seq === this.selected;
-				const title = theme.fg("accent", `${selected ? "› " : ""}${author(post)}`);
-				// Posts are immutable. Rewrap only on resize, not on each live refresh.
 				let body = this.previews.get(post);
-				if (body?.width !== width) {
-					const text = stripTerminalSequences(post.text).split("\n").map(replaceControlCharacters).join("\n");
-					const lines = wrapTextWithAnsi(text, width);
-					body = {
-						width,
-						text,
-						preview: lines.slice(0, previewLines).join("\n"),
-						hidden: lines.length - previewLines,
-					};
+				if (!body) {
+					const date = new Date(post.time);
+					const clock = Number.isFinite(date.getTime()) ? date.toTimeString().slice(0, 8) : "--:--:--";
+					const text = stripTerminalSequences(post.text)
+						.replace(/\r\n?/g, "\n")
+						.split("\n")
+						.map(replaceControlCharacters)
+						.join("\n");
+					const [first, rest] = text.trim().split("\n", 2);
+					body = { clock, text, summary: first.trim() + (rest !== undefined ? " …" : "") };
 					this.previews.set(post, body);
 				}
-				const header = `${selected ? theme.bold(title) : title}  ${theme.fg("dim", plain(post.time))}`;
-				if (body.hidden <= 0) return `${header}\n${body.text}\n`;
 				const expanded = this.expanded.has(post.seq);
-				const label = expanded
-					? "▾ Collapse"
-					: `▸ Show ${body.hidden} more ${body.hidden === 1 ? "line" : "lines"}`;
-				const toggle = theme.fg("accent", truncateToWidth(label, width, "…"));
-				return `${header}\n${expanded ? body.text : body.preview}\n${this.hoveredPost === post.seq ? highlightHover(toggle) : toggle}\n`;
+				const marker = theme.fg("accent", expanded ? "▾" : "▸");
+				const time = theme.fg("muted", width < 50 ? body.clock.slice(0, 5) : body.clock);
+				const prefix = `${marker} ${time} ${post.seq === this.selected ? "› " : ""}#${post.seq} `;
+				const by = theme.fg("accent", `@${plain(post.agent)}`);
+				const channel = post.channel && post.channel !== "main" ? plain(post.channel) : "";
+				const meta = [channel, post.kind].filter(Boolean).join(" · ");
+				const label = by + (meta ? theme.fg("muted", ` · ${meta}`) : "");
+				const title = expanded
+					? label
+					: truncateToWidth(label, Math.max(5, width - visibleWidth(prefix) - 12), "…");
+				const line = expanded
+					? `${prefix}${title}`
+					: truncateToWidth(`${prefix}${title}  ${body.summary}`, width, "…");
+				const header = this.hoveredPost === post.seq ? highlightHover(line) : line;
+				return expanded ? `${header}\n${body.text}` : header;
 			});
 		}
 		const rows = this.tab === "overview" ? overview(snapshot, posts, live, width) : [];
@@ -445,7 +451,16 @@ export class SwarmView implements Component, Focusable {
 				`${title}${" ".repeat(Math.max(0, inner - visibleWidth(title) - 3))}${button("close", "[x]", inner - 3)}`,
 			),
 		);
-		const sections = this.sections(snapshot, posts, inner);
+		let displayed = posts;
+		if (this.tab === "board" && last) {
+			// Keep replay boundaries in board order even if the system clock moved backwards.
+			if (this.chronological?.last !== last) {
+				const ordered = [...posts].sort((a, b) => Date.parse(a.time) - Date.parse(b.time) || a.seq - b.seq);
+				this.chronological = { last, posts: ordered };
+			}
+			displayed = this.chronological.posts;
+		}
+		const sections = this.sections(snapshot, displayed, inner);
 		const graph = this.tab === "graph" ? this.diagram : undefined;
 		const paged = graph && graph.pages > 1;
 		let bar = "";
@@ -481,11 +496,11 @@ export class SwarmView implements Component, Focusable {
 			this.blocks[index] ??= new Text("", 0, 0);
 			this.blocks[index].setText(section);
 			this.body.addChild(this.blocks[index]);
-			if (this.tab === "board" && posts[index]) {
-				const post = posts[index];
+			if (this.tab === "board" && displayed[index]) {
+				const post = displayed[index];
 				const end = row + this.blocks[index].render(inner).length;
 				if (post.seq === this.selected) selectedRow = row;
-				if (this.previews.get(post)!.hidden > 0) this.foldable.push({ seq: post.seq, start: row, end: end - 1 });
+				this.foldable.push({ seq: post.seq, start: row, end });
 				row = end;
 			}
 		}

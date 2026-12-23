@@ -77,14 +77,16 @@ describe("Swarm subagent lifecycle", () => {
 	it("starts coordination from the objective, but viewing the board never prompts the model", async () => {
 		const runner = harness.session.extensionRunner;
 		const command = runner.getCommand("swarm")!;
-		harness.setResponses([fauxAssistantMessage("Coordinating")]);
+		harness.setResponses([fauxAssistantMessage("Plan ready"), fauxAssistantMessage("Coordinating")]);
 		await command.handler("Verify pagination", runner.createCommandContext());
 		await vi.waitFor(() => expect(harness.session.getLastAssistantText()).toBe("Coordinating"));
 		const request = harness.session.messages.find((entry) => entry.role === "user");
 		expect(getMessageText(request)).toContain("Verify pagination");
 		expect(getMessageText(request)).toContain("swarm_status");
+		await harness.session.waitForIdle();
+		expect(harness.eventsOfType("agent_start")).toHaveLength(2);
 		await command.handler("board", runner.createCommandContext());
-		expect(harness.eventsOfType("agent_start")).toHaveLength(1);
+		expect(harness.eventsOfType("agent_start")).toHaveLength(2);
 	});
 
 	it("releases all four slots while parked and coalesces a duplicate broadcast", async () => {

@@ -135,8 +135,9 @@ describe("Swarm coordinator", () => {
 		h.setResponses([
 			({ messages }, _options, _state, model) => {
 				instructions = messages.map(getMessageText).join("\n");
-				return fauxAssistantMessage(`Coordinating with ${model.id}`);
+				return fauxAssistantMessage(`Planning with ${model.id}`);
 			},
+			(_ctx, _options, _state, model) => fauxAssistantMessage(`Coordinating with ${model.id}`),
 		]);
 		await command("implement Build a frontend");
 		await vi.waitFor(() => expect(h.session.getLastAssistantText()).toBe("Coordinating with second"));

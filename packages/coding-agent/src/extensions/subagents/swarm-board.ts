@@ -27,6 +27,7 @@ const postSchema = Type.Object({
 	verification: Type.Optional(
 		Type.Object({
 			target: Type.String(),
+			goal_id: Type.Optional(Type.String()),
 			workspace: Type.String(),
 			revision: Type.Optional(Type.String()),
 			evidence: Type.Integer({ minimum: 1 }),
@@ -300,7 +301,7 @@ export class SwarmBoard {
 		requestId: string = randomUUID(),
 		briefFor?: string,
 		channel?: string,
-		delivery?: { verification?: SwarmPost["verification"]; expectedHead?: number },
+		delivery?: { verification?: SwarmPost["verification"]; expectedHead?: number; checkGoal?: () => void },
 	): Promise<{ post: SwarmPost; duplicate: boolean }> {
 		return this.serial(async () => {
 			if (!text.trim()) throw new Error("Board post must not be blank");
@@ -309,6 +310,7 @@ export class SwarmBoard {
 			if (author?.killed) throw new Error(`Swarm member is killed: ${agent}`);
 			const duplicate = this.posts.find((post) => post.agent === agent && post.request_id === requestId);
 			if (duplicate) return { post: { ...duplicate }, duplicate: true };
+			delivery?.checkGoal?.();
 			if (delivery?.expectedHead !== undefined && delivery.expectedHead !== this.head)
 				throw new Error("Board changed during the delivery check. Read new evidence before finishing.");
 			const recipient = briefFor !== undefined ? this.requireMember(briefFor) : undefined;

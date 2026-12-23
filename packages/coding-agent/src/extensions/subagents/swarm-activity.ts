@@ -78,6 +78,11 @@ const activitySchema = Type.Object({
 const validate = Compile(activitySchema);
 export type SwarmActivity = Static<typeof activitySchema>;
 
+/** Only a coordinator verdict closes the objective on the restored branch. */
+export function endsSwarm(data: unknown): boolean {
+	return validate.Check(data) && data.actor === "coordinator" && (data.action === "done" || data.action === "blocked");
+}
+
 export function recordActivity(pi: ExtensionAPI, event: SwarmActivity): void {
 	// Briefs and final reports can span many pages. The board keeps the full source by sequence number.
 	pi.appendEntry(SWARM_ACTIVITY, {

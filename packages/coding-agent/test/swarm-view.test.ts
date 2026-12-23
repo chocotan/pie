@@ -401,27 +401,45 @@ describe("SwarmView", () => {
 		view.dispose();
 	});
 
-	it("previews five body rows and toggles only the clicked post without changing the board", () => {
+	it("shows one chronological row per post and expands only the clicked row", () => {
 		const { view, snapshot, text, mouse } = setup("board", 38);
 		const first = "one\ntwo\nthree\nfour\nfive";
 		const long = `${first}\nsix`;
 		snapshot.posts = [post(1, first), post(4, long), post(8, "甲\n乙\n丙\n丁\n戊\n己\n庚")];
-		expect(text().match(/▸ Show/g)).toHaveLength(2);
-		expect(text().match(/five/g)).toHaveLength(2);
+		const rows = text().split("\n").slice(4, 7);
+		expect(rows.map((line) => line.match(/▸ \d\d:\d\d:\d\d #(\d+)/)?.[1])).toEqual(["1", "4", "8"]);
+		expect(text()).not.toContain("five");
 		expect(text()).not.toMatch(/six|己|庚/);
-		expect(mouse("Show 1 more line", "move")?.render).toBe(true);
-		expect(mouse("Show 1 more line", "press")?.handled).toBe(true);
+		expect(mouse("#4 @worker", "move")?.render).toBe(true);
+		expect(mouse("#4 @worker", "press")?.handled).toBe(true);
 		expect(text()).not.toContain("six");
-		expect(mouse("Show 1 more line")?.handled).toBe(true);
+		expect(mouse("#4 @worker")?.handled).toBe(true);
 		expect(text()).toContain("six");
 		expect(text()).not.toContain("己");
 		expect(mouse("甲")?.handled).toBe(true);
 		expect(text()).toContain("庚");
-		expect(text().match(/▾ Collapse/g)).toHaveLength(2);
+		expect(text().match(/▾ /g)).toHaveLength(2);
 		expect(mouse("six")?.handled).toBe(true);
 		expect(text()).not.toContain("six");
 		expect(text()).toContain("庚");
 		expect(snapshot.posts[1].text).toBe(long);
+		view.dispose();
+	});
+
+	it("orders by timestamp with stable ties and toggles even a single-line post", () => {
+		const { view, snapshot, text, mouse } = setup("board");
+		snapshot.posts = [
+			{ ...post(1, "latest"), time: "2026-01-02T00:00:00Z" },
+			post(2, "earlier"),
+			post(3, "same time"),
+		];
+		const rows = text().split("\n").slice(4, 7);
+		expect(rows.map((line) => line.match(/#(\d+) @/)?.[1])).toEqual(["2", "3", "1"]);
+		expect(mouse("earlier")?.handled).toBe(true);
+		expect(text()).toContain("› #2 @worker");
+		expect(text()).toContain("│earlier");
+		expect(mouse("earlier")?.handled).toBe(true);
+		expect(text()).not.toContain("│earlier");
 		view.dispose();
 	});
 
@@ -430,15 +448,15 @@ describe("SwarmView", () => {
 		const { view, snapshot } = setup("board", 24);
 		snapshot.posts = [post(9, `${"界".repeat(100)}tail`)];
 		const screen = (width: number) => view.render(width).map(stripTerminalSequences);
-		expect(screen(100).join("\n")).not.toContain("Show");
+		expect(screen(100).filter((line) => line.includes("界"))).toHaveLength(1);
 		const narrow = screen(42);
-		expect(narrow.filter((line) => line.includes("界"))).toHaveLength(5);
-		expect(narrow.join("\n")).toContain("Show 1 more line");
+		expect(narrow.filter((line) => line.includes("界"))).toHaveLength(1);
+		expect(narrow.join("\n")).toContain("…");
 		expect(narrow.join("\n")).not.toContain("tail");
 		view.handleInput("v");
 		expect(screen(42).join("\n")).toContain("tail");
-		expect(screen(100).join("\n")).not.toContain("Collapse");
-		expect(screen(42).join("\n")).toContain("Collapse");
+		expect(screen(100).join("\n")).toContain("tail");
+		expect(screen(42).join("\n")).toContain("▾");
 		view.handleInput("v");
 		expect(screen(42).join("\n")).not.toContain("tail");
 		view.dispose();
@@ -451,7 +469,7 @@ describe("SwarmView", () => {
 		expect(mouse("#2, earlier")?.handled).toBe(true);
 		expect(text()).toContain("› #2 @worker");
 		expect(text()).not.toContain("result-4");
-		expect(mouse("Show 16 more lines")?.handled).toBe(true);
+		expect(mouse("参见")?.handled).toBe(true);
 		expect(text()).toContain("result-4");
 		expect(text()).not.toContain("result-19");
 		snapshot.posts = [...snapshot.posts, post(11, "new tail")];
@@ -459,12 +477,12 @@ describe("SwarmView", () => {
 		expect(text()).not.toContain("new tail");
 		expect(mouse("result-4", "wheel", 15)?.handled).toBe(true);
 		expect(text()).toContain("result-19");
-		expect(mouse("Collapse")?.handled).toBe(true);
-		expect(text()).toContain("Show 16 more lines");
+		expect(mouse("result-19")?.handled).toBe(true);
+		expect(text()).not.toContain("result-19");
 		view.handleInput("#7");
 		view.handleInput("\r");
 		expect(text()).toContain("› #7 @worker");
-		expect(mouse("Show 16 more lines")?.handled).toBe(true);
+		expect(mouse("参见")?.handled).toBe(true);
 		view.handleInput("\x1b[D");
 		expect(text()).toContain("Replay #2");
 		expect(text()).not.toContain("result-");
@@ -486,7 +504,7 @@ describe("SwarmView", () => {
 		view.handleInput("\r");
 		expect(text()).toContain("Post #14 not found");
 		expect(text()).toContain("item-6:");
-		expect(mouse("item-6:", "wheel", 5)?.handled).toBe(true);
+		expect(mouse("item-6:", "wheel", 1)?.handled).toBe(true);
 		expect(text()).toContain("item-7:");
 		view.handleInput("\x1b[5~");
 		expect(text()).toContain("item-6:");
@@ -524,6 +542,8 @@ describe("SwarmView", () => {
 		const payload = "![pic](https://example.invalid/x)\n$(echo unsafe)\x1b]52;c;abc\x07\x1b[2J\x9b31m\r";
 		snapshot.posts = [post(1, payload, "bad\x1b]8;;https://example.invalid\x07")];
 		expect(text()).toContain("![pic](https://example.invalid/x)");
+		expect(text()).not.toContain("$(echo unsafe)");
+		view.handleInput("\x0f");
 		expect(text()).toContain("$(echo unsafe)");
 		expect(view.render(100).join("\n")).not.toMatch(/\x1b\]|\x1b\[2J|\x9b|\r|\x07/);
 		expect(fetch).not.toHaveBeenCalled();
