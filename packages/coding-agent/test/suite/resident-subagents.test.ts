@@ -49,6 +49,7 @@ function observeSessions() {
 }
 
 it("reuses one Swarm session through waits and model changes, releasing it on retirement", async () => {
+	await h.session.prompt("/swarm");
 	const sessions = observeSessions();
 	const dispose = vi.spyOn(AgentSession.prototype, "dispose");
 	const wait = (since: number) =>

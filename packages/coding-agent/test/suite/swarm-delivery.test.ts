@@ -38,6 +38,7 @@ beforeEach(async () => {
 	git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "base");
 	h.settingsManager.setProjectTrusted(true);
 	await h.session.bindExtensions({ mode: "rpc", uiContext: createTestUiContext() });
+	await h.session.prompt("/swarm");
 });
 
 afterEach(async () => {
@@ -149,6 +150,31 @@ describe("Swarm delivery", () => {
 		expect(report?.workspace).toContain("workspaces");
 		await writeFile(join(report!.workspace, "untracked.md"), "new output");
 		await expect(execute("swarm_finish", { summary: "Done" })).rejects.toThrow(/changed/);
+	});
+
+	it("requires the coordinator's workspace review alongside an isolated author and rejects later main changes", async () => {
+		await writeFile(source, "export const value = 2;\n");
+		await execute("post_message", { text: "Coordinator checked the main workspace" });
+		expect(await delegate("isolated", "worker", call("post_message", { text: "checked" }))).toEqual([]);
+		expect(
+			await delegate(
+				"audit",
+				"verifier",
+				call("swarm", { action: "review", name: "isolated" }),
+				call("swarm", { ...verify, evidence: 3 }),
+			),
+		).toEqual([]);
+		await expect(execute("swarm_finish", { summary: "Both checked" })).rejects.toThrow(/report for coordinator/);
+		expect(
+			await delegate(
+				"main-audit",
+				"verifier",
+				call("swarm", { action: "review", name: "coordinator" }),
+				call("swarm", { ...verify, evidence: 1 }),
+			),
+		).toEqual([]);
+		await writeFile(source, "export const value = 3;\n");
+		await expect(execute("swarm_finish", { summary: "Both checked" })).rejects.toThrow(/changed/);
 	});
 
 	it("refuses to sign a changed checkout and honors a subsequent failed check", async () => {

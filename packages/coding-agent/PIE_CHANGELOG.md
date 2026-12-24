@@ -57,6 +57,7 @@
 
 ### Fixed
 
+- Swarm coordinators retain all tools enabled in the main session and can work directly. Swarm tools require an explicit user `/swarm` command; agent delegation and board tools cannot activate the mode. Restart, reload and `/swarm stop` leave Swarm tools disabled until the user enables them again.
 - Swarm tracks posts read through channel filters and lookups. Waiting uses the saved cursor even when a model supplies a stale post number.
 
 - Swarm ignores old token limits and keeps member usage in the child transcript. Cached input and other token counts can no longer stop a group or prevent new runs.

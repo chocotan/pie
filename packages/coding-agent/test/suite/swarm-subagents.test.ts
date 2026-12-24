@@ -64,6 +64,7 @@ beforeEach(async () => {
 		sessionManager: SessionManager.create(directory, join(directory, "sessions")),
 	});
 	await harness.session.bindExtensions({ mode: "rpc", uiContext: createTestUiContext() });
+	await harness.session.prompt("/swarm");
 });
 
 afterEach(async () => {
@@ -204,6 +205,7 @@ describe("Swarm subagent lifecycle", () => {
 		await harness.session.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
 		await harness.session.extensionRunner.emit({ type: "session_start", reason: "reload" });
 		expect(currentRecord(id).status).toBe("waiting");
+		await harness.session.prompt("/swarm");
 		await execute("post_message", { text: "@worker please verify the next sample" });
 
 		await vi.waitFor(() => {

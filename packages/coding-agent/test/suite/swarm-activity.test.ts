@@ -57,6 +57,7 @@ beforeEach(async () => {
 		sessionManager,
 	});
 	await h.session.bindExtensions({ mode: "rpc", uiContext: createTestUiContext() });
+	await h.session.prompt("/swarm");
 });
 
 afterEach(async () => {
@@ -141,6 +142,7 @@ describe("Swarm activity", () => {
 
 	it("surfaces successful writes and the public report without duplicating the model notification in the TUI", async () => {
 		await h.session.bindExtensions({ mode: "tui", uiContext: createTestUiContext() });
+		await h.session.prompt("/swarm");
 		h.setResponses([
 			call("write", { path: "feature.txt", content: "private raw payload" }),
 			call("write", { path: "feature.txt", content: "second private payload" }),
@@ -201,6 +203,7 @@ describe("Swarm activity", () => {
 		const ui = createTestUiContext();
 		const overlays = vi.spyOn(ui, "custom");
 		await h.session.bindExtensions({ mode: "tui", uiContext: ui });
+		await h.session.prompt("/swarm");
 		await execute("swarm", { action: "title", title: "Improve input handling" });
 		for (const subject of ["Check edge cases", "Run smoke checks", "Read examples"])
 			await execute("TaskCreate", { subject, description: "Task requirements", agentType: "worker" });

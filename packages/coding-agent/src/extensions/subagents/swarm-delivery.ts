@@ -26,7 +26,8 @@ function memberRecord(name: string, board: SwarmBoard, controls: Controls) {
 }
 
 function authorResult(post: SwarmPost, board: SwarmBoard, controls: Controls) {
-	if (post.kind || post.verification || post.agent === "monitor" || post.agent === "coordinator") return false;
+	if (post.kind || post.verification || post.agent === "monitor") return false;
+	if (post.agent === "coordinator") return !/^\s*\[(done|blocked)\]/i.test(post.text);
 	const record = memberRecord(post.agent, board, controls);
 	return record?.swarm === post.agent && record.agent !== "verifier" && record.agent !== "narrator";
 }
@@ -50,7 +51,7 @@ export class SwarmReview {
 			(p) => !p.kind && !p.verification && p.agent !== "monitor" && p.agent !== actor && p.agent === target,
 		);
 		if (goal && (!post || !authorResult(post, board, controls)))
-			throw new Error(`Review a named author's result posted after the start of goal ${goal.id}.`);
+			throw new Error(`Review an author's result posted after the start of goal ${goal.id}.`);
 		if (!post) throw new Error(`Ask ${target} to post evidence before requesting review.`);
 		const revision = await swarmRevision(workspace, signal);
 		if (goal) activeGoal(controls, goal.id);
@@ -104,7 +105,7 @@ function currentPosts(board: SwarmBoard, goal?: SwarmGoal) {
 	);
 }
 
-function checkAcceptance(goal: SwarmGoal, posts: SwarmPost[], board: SwarmBoard, controls: Controls) {
+function checkAcceptance(goal: SwarmGoal, posts: SwarmPost[], board: SwarmBoard, controls: Controls, cwd: string) {
 	const report = posts.findLast((post) => post.verification?.goal_id === goal.id);
 	const check = report?.verification;
 	if (!report || !check?.passed)
@@ -120,7 +121,8 @@ function checkAcceptance(goal: SwarmGoal, posts: SwarmPost[], board: SwarmBoard,
 		!evidence ||
 		evidence.seq !== check.evidence ||
 		evidence.seq >= report.seq ||
-		memberRecord(check.target, board, controls)?.workspace !== check.workspace ||
+		(check.target === "coordinator" ? cwd : memberRecord(check.target, board, controls)?.workspace) !==
+			check.workspace ||
 		posts.some(
 			(post) =>
 				post.seq > report.seq &&
@@ -180,16 +182,14 @@ export async function finishSwarm(
 			pending.push(member.name);
 	}
 	if (!reason) {
+		if (posts.some((post) => post.agent === "coordinator" && authorResult(post, board, controls)))
+			workspaces.set(ctx.cwd, "coordinator");
 		if (goal) controls.checkGoal();
 		if (pending.length)
 			throw new Error(`Unfinished Swarm members: ${pending.join(", ")}. Resolve or retire them before delivery.`);
-		if (
-			!posts.some(
-				(post) => !post.kind && post.agent !== "coordinator" && post.agent !== "monitor" && !post.verification,
-			)
-		)
-			throw new Error("Missing worker evidence. Ask for a result on the board.");
-		const acceptance = goal && checkAcceptance(goal, posts, board, controls);
+		if (!posts.some((post) => authorResult(post, board, controls)))
+			throw new Error("Missing author evidence. Post a result on the board.");
+		const acceptance = goal && checkAcceptance(goal, posts, board, controls, ctx.cwd);
 		for (const post of posts) {
 			if (!post.verification) continue;
 			const { target } = post.verification;

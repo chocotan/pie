@@ -34,6 +34,7 @@ it("leaves interrupted Swarm work idle until the coordinator resumes the named m
 		const original = SessionManager.create(root, join(root, "sessions"));
 		original.appendMessage({ role: "user", content: "Check the parser", timestamp: Date.now() });
 		const first = await open(original);
+		await first.session.prompt("/swarm");
 		const started = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
 		let member: SubagentRecord;
@@ -71,6 +72,8 @@ it("leaves interrupted Swarm work idle until the coordinator resumes the named m
 				status: "interrupted",
 			});
 			expect(readTaskState(resumed.sessionManager).tasks[0].status).toBe("pending");
+			await resumed.session.prompt("/swarm");
+			expect(resumed.eventsOfType("agent_start")).toHaveLength(0);
 			expect(await execute(resumed, "swarm_recover", {})).toMatchObject({ recovered: [] });
 			let history = "";
 			let modelId = "";

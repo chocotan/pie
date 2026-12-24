@@ -25,6 +25,7 @@ beforeEach(async () => {
 		extensionFactories: [tasksPlugin, createSubagentsExtension({ agentDir: root })],
 	});
 	await h.session.bindExtensions({ mode: "rpc", uiContext: createTestUiContext() });
+	await h.session.prompt("/swarm");
 });
 
 afterEach(async () => {
@@ -125,6 +126,35 @@ it("requires the same goal at both steps and accepts a verifier's later status p
 	expect(h.session.getLastAssistantText()).toBe("Normal conversation");
 	await start();
 	await expect(execute("post_message", done)).rejects.toThrow(/request_id/);
+});
+
+it("accepts coordinator work through independent review and rejects a stale verdict after new evidence", async () => {
+	const goal_id = await start();
+	await completeStage();
+	const posted = await execute("post_message", { text: "Coordinator checked parser output" });
+	const evidence = (posted.details as { post: { seq: number } }).post.seq;
+	await expect(execute("swarm", { action: "review", name: "coordinator", goal_id })).rejects.toThrow(
+		/Only a verifier/,
+	);
+	expect(
+		await member(
+			"audit",
+			"verifier",
+			call("swarm", { action: "review", name: "coordinator", goal_id }),
+			call("swarm", { ...verify, goal_id, evidence }),
+		),
+	).toEqual([]);
+	const updated = await execute("post_message", { text: "Coordinator checked an additional parser case" });
+	await expect(execute("swarm_finish", { summary })).rejects.toThrow(/stale/);
+	expect(
+		await member(
+			"second",
+			"verifier",
+			call("swarm", { action: "review", name: "coordinator", goal_id }),
+			call("swarm", { ...verify, goal_id, evidence: (updated.details as { post: { seq: number } }).post.seq }),
+		),
+	).toEqual([]);
+	expect((await execute("swarm_finish", { summary })).details).toMatchObject({ status: "done" });
 });
 
 it("rejects later author evidence and honors a subsequent failed goal check", async () => {

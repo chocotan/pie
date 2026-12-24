@@ -63,7 +63,7 @@ it("keeps the user's outcome through title changes and refuses missing or unfini
 	await expect(execute("post_message", { text: "[done] Patch accepted" })).rejects.toThrow(/191 images/);
 	expect((await goal()).status).toBe("active");
 	await execute("TaskUpdate", { taskId: "3", status: "completed" });
-	await expect(execute("swarm_finish", { summary: "Finished" })).rejects.toThrow(/Missing worker evidence/);
+	await expect(execute("swarm_finish", { summary: "Finished" })).rejects.toThrow(/Missing author evidence/);
 	await execute("swarm_kill", { member: "all" });
 	expect((await goal()).status).toBe("active");
 });
@@ -139,12 +139,14 @@ it("rechecks an empty wait, preserves outstanding stages on disk and ignores unr
 	await close();
 	await open(SessionManager.open(file));
 	expect(h.faux.state.callCount).toBe(0);
+	await expect(execute("swarm_finish", { summary: "premature" })).rejects.toThrow(/\/swarm/);
+	await h.session.prompt("/swarm");
 	await expect(execute("swarm_finish", { summary: "premature" })).rejects.toThrow(/Acceptance/);
 	await h.session.prompt("/swarm pause");
 	await execute("TaskCreate", { subject: "Unrelated", description: "Separate work" });
 	await begin("/swarm resume");
 	await execute("TaskUpdate", { taskId: "1", status: "completed" });
-	await expect(execute("swarm_finish", { summary: "Missing proof" })).rejects.toThrow(/Missing worker evidence/);
+	await expect(execute("swarm_finish", { summary: "Missing proof" })).rejects.toThrow(/Missing author evidence/);
 });
 
 it("persists pause, resume, goal replacement and stop across disk reopen without running on reload", async () => {
@@ -154,6 +156,8 @@ it("persists pause, resume, goal replacement and stop across disk reopen without
 	const file = h.sessionManager.getSessionFile()!;
 	await close();
 	await open(SessionManager.open(file));
+	await expect(goal()).rejects.toThrow(/\/swarm/);
+	await h.session.prompt("/swarm");
 	expect(await goal()).toMatchObject({ id: original.id, text: goalText, status: "paused" });
 	await h.session.prompt("/swarm goal");
 	expect(h.faux.state.callCount).toBe(0);
@@ -164,6 +168,8 @@ it("persists pause, resume, goal replacement and stop across disk reopen without
 	expect((await goal()).id).not.toBe(original.id);
 	expect((await goal()).text).toBe("New outcome");
 	await h.session.prompt("/swarm stop");
+	await expect(goal()).rejects.toThrow(/\/swarm/);
+	await h.session.prompt("/swarm");
 	expect((await goal()).status).toBe("stopped");
 	h.setResponses([fauxAssistantMessage("Ordinary reply")]);
 	await h.session.prompt("ordinary");

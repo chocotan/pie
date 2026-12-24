@@ -34,6 +34,7 @@ function command(args: string) {
 async function reload() {
 	await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
 	await h.session.extensionRunner.emit({ type: "session_start", reason: "reload" });
+	await command("");
 }
 
 beforeEach(async () => {
@@ -45,6 +46,7 @@ beforeEach(async () => {
 		sessionManager: SessionManager.create(root, join(root, "sessions")),
 	});
 	await h.session.bindExtensions({ mode: "rpc", uiContext: createTestUiContext({ notify }) });
+	await command("");
 });
 afterEach(async () => {
 	vi.useRealTimers();
@@ -455,7 +457,10 @@ describe("Swarm coordinator", () => {
 		const board = await SwarmBoard.open(join(root, "swarm", h.sessionManager.getSessionId()));
 		await board.append("coordinator", "@worker finish checking");
 		await h.session.extensionRunner.emit({ type: "session_start", reason: "reload" });
-		expect(notify).toHaveBeenCalledWith(expect.stringContaining("worker #2"), "warning");
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("Saved Swarm state retained"), "info");
+		await command("");
+		expect(h.getPendingResponseCount()).toBe(2);
+		expect(h.eventsOfType("agent_start")).toHaveLength(0);
 		expect((await execute("swarm_recover")).details).toMatchObject({ recovered: ["worker"] });
 		expect(await joinAgent(member.id)).toMatchObject({ status: "waiting" });
 		expect((await execute("swarm_recover")).details).toMatchObject({ recovered: [] });
@@ -522,6 +527,8 @@ describe("Swarm coordinator", () => {
 			await command("stop");
 			expect((await joinAgent(waiting.id)).status).toBe("stopped");
 			expect((await joinAgent(running.id)).status).toBe("stopped");
+			await expect(execute("swarm_status")).rejects.toThrow(/inactive/);
+			await command("");
 			expect((await execute("swarm_status")).details).toMatchObject({ monitor: false });
 		} finally {
 			finish.resolve();

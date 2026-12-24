@@ -30,7 +30,6 @@ import { discoverAgentDefinitions, verifierTools } from "./definitions.ts";
 import { parentMessageTool } from "./parent-message.ts";
 import { renderSubagentCall, renderSubagentCompletion } from "./renderers.ts";
 import {
-	endsSwarm,
 	postActivity,
 	recordActivity,
 	recordMemberState,
@@ -47,6 +46,7 @@ import {
 	swarmResult,
 	swarmStatus,
 	swarmTool,
+	swarmToolNames,
 } from "./swarm-controls.ts";
 import { finishSwarm } from "./swarm-delivery.ts";
 import { SwarmGoals } from "./swarm-goal.ts";
@@ -58,32 +58,8 @@ import { SubagentDetailView } from "./view.ts";
 export const SUBAGENT_ENTRY = "pie.subagent";
 const SUBAGENT_REMOVED_ENTRY = "pie.subagent-removed";
 const SWARM_OBJECTIVE_ENTRY = "pie.swarm-objective";
-const SWARM_COORDINATING_ENTRY = "pie.swarm-coordinating";
 const coordinatorRule =
-	"You coordinate this Swarm. Evaluate requests and evidence, assign technical work to named Swarm members, manage handoffs and report results. Delegate even small fixes, follow-ups, research, commands, tests and integration. Report the plan and dispatch the work in the same turn. Decide scope and permissions within the user's request yourself. Never request confirmation unless the user explicitly requires it. Respect plan-only requests. If an operation is unavailable, delegate an alternative or report the blocker and continue independent work. Use swarm action add or post_message to an existing member. Never execute the work yourself.";
-const coordinatorTools = new Set([
-	"swarm",
-	"swarm_status",
-	"swarm_wait",
-	"swarm_channel",
-	"swarm_model",
-	"swarm_recover",
-	"swarm_kill",
-	"swarm_finish",
-	"read_board",
-	"post_message",
-	"list_subagents",
-	"get_subagent_result",
-	"steer_subagent",
-	"stop_subagent",
-	"TaskCreate",
-	"TaskUpdate",
-	"TaskGet",
-	"TaskList",
-	"TaskOutput",
-	"TaskStop",
-	"ask_user_question",
-]);
+	"You coordinate this Swarm. Evaluate requests and evidence, assign work, manage handoffs and report results. You may use every tool available in this session, including reading files, running commands and making changes. Choose whether to work directly or delegate to named Swarm members. Keep one writer per area. Report the plan and start ready work in the same turn. Decide scope and permissions within the user's request yourself. Never request confirmation unless the user explicitly requires it. Respect plan-only requests. If an operation is unavailable, use an alternative or report the blocker and continue independent work.";
 const workspaceMode = StringEnum(["inherit", "share", "branch"] as const, {
 	description: "Default: inherit. Use share or branch only for a named Swarm member or TaskExecute with swarm: true.",
 });
@@ -218,7 +194,7 @@ const agentParams = Type.Object({
 	swarm: Type.Optional(
 		Type.String({
 			pattern: "^[a-z][a-z0-9-]{0,39}$",
-			description: "Join this session's shared Swarm board as a named native member",
+			description: "Join the shared board as a named native member after the user enables it with /swarm",
 		}),
 	),
 	task_id: Type.Optional(
@@ -326,6 +302,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 		let monitor: SwarmMonitor | undefined;
 		let monitorEnabled = true;
 		let objective: string | undefined;
+		let swarmEnabled = false;
 		let coordinating = false;
 		const goals = new SwarmGoals(pi);
 		const busyWorkers = () =>
@@ -337,15 +314,17 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			);
 		let handoffs = 0;
 		const paused = () => goals.value?.status === "paused" || goals.value?.status === "blocked";
-		const setCoordinating = (active: boolean) => {
-			if (coordinating === active) return;
-			pi.appendEntry(SWARM_COORDINATING_ENTRY, active);
-			coordinating = active;
+		const setSwarmEnabled = (enabled: boolean) => {
+			swarmEnabled = enabled;
+			coordinating = enabled;
+			const tools = pi.getActiveTools().filter((name) => !swarmToolNames.has(name));
+			pi.setActiveTools(enabled ? [...tools, ...swarmToolNames] : tools);
+			if (!enabled) monitor?.stop();
 		};
 		pi.on("before_agent_start", (event) => {
 			if (coordinating) event.systemPromptOptions.sections.swarm_coordinator = coordinatorRule;
 			const goal = goals.value;
-			if (goal?.status === "active")
+			if (swarmEnabled && goal?.status === "active")
 				event.systemPromptOptions.sections.swarm_goal = `User's final goal (${goal.id}): ${goal.text}\nPhase titles cannot change this goal. Record all deliverables including final acceptance via TaskCreate. Update dependencies and status with TaskUpdate. Dispatch ready work now. A verifier must use goal_id on review and verify for the full outcome before swarm_finish. Never mark an intermediate phase as final.`;
 		});
 		pi.on("tool_call", (event) => {
@@ -362,25 +341,14 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 					block: true,
 					reason: "Keep the goal stage recorded. Update its scope and dependencies instead of deleting it.",
 				};
-			if (coordinatorTools.has(event.toolName)) return;
-			if (
-				event.toolName === "Agent" &&
-				(event.input.swarm || (typeof event.input.resume === "string" && records.get(event.input.resume)?.swarm))
-			)
-				return;
-			if (event.toolName === "TaskExecute" && event.input.swarm === true) return;
-			return {
-				block: true,
-				reason: `Swarm coordinator cannot run ${event.toolName} directly. Delegate to a named member with swarm action add or post_message.`,
-			};
 		});
 		let stoppingSwarm = false;
 		let generation = 0;
 		const activity = () => {
-			if (monitorEnabled && !closing && !stoppingSwarm && !paused()) monitor?.activity();
+			if (swarmEnabled && monitorEnabled && !closing && !stoppingSwarm && !paused()) monitor?.activity();
 		};
 		const notifySwarm = async (board: SwarmBoard, text: string) => {
-			if (!monitorEnabled || closing || stoppingSwarm || !context) return;
+			if (!swarmEnabled || !monitorEnabled || closing || stoppingSwarm || !context) return;
 			const actor = deliveryContext;
 			if (!actor) {
 				context.ui.notify(text, "warning");
@@ -394,6 +362,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			}
 		};
 		const boardFor = (ctx: ExtensionContext): Promise<SwarmBoard> => {
+			if (!swarmEnabled) throw new Error("Swarm is inactive. Only the user can enable it with /swarm.");
 			const sessionId = ctx.sessionManager.getSessionId();
 			if (closing || !context || context.sessionManager.getSessionId() !== sessionId)
 				throw new Error("Swarm session is no longer active");
@@ -439,7 +408,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 		): Promise<"queued" | "pending" | "undelivered"> => {
 			const member = board.getMember(name);
 			if (closing || stoppingSwarm || !member || member.killed) return "undelivered";
-			if (paused()) return "pending";
+			if (!swarmEnabled || paused()) return "pending";
 			if (name === "coordinator") {
 				handoffs++;
 				if (member.wait_since !== undefined) await board.clearWait(name);
@@ -679,15 +648,15 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			}
 			return tools;
 		};
-		for (const tool of createBoardTools("coordinator")) pi.registerTool(tool);
+		for (const tool of createBoardTools("coordinator")) pi.registerTool({ ...tool, defaultActive: false });
 		pi.on("turn_start", async () => {
-			if (!swarmPromise || closing) return;
+			if (!swarmEnabled || !swarmPromise || closing) return;
 			const board = await swarmPromise;
 			// User input and mixed tool batches also end a coordinator wait.
 			if (board.getMember("coordinator")?.wait_since !== undefined) await board.clearWait("coordinator");
 		});
 		pi.on("agent_before_settle", async (event, ctx) => {
-			if (!swarmPromise || closing || !ctx.sessionManager.getSessionFile()) return;
+			if (!swarmEnabled || !swarmPromise || closing || !ctx.sessionManager.getSessionFile()) return;
 			const current = generation;
 			const notified = handoffs;
 			const board = await swarmPromise;
@@ -877,7 +846,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			while (!closing && active < 4 && queue.length) {
 				// Blocked batch members never occupy a slot, even when they precede their authors in the queue.
 				const index = queue.findIndex(({ record }) => {
-					if (record.swarm && (stoppingSwarm || paused())) return false;
+					if (record.swarm && (!swarmEnabled || stoppingSwarm || paused())) return false;
 					return !record.waitFor?.some((id) => {
 						const source = records.get(id);
 						return !source || ["queued", "running", "waiting"].includes(source.status);
@@ -1004,7 +973,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			monitor = undefined;
 			monitorEnabled = true;
 			objective = undefined;
-			coordinating = false;
+			setSwarmEnabled(false);
 			swarmPromise = undefined;
 			records.clear();
 			transcripts.clear();
@@ -1014,11 +983,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				if (entry.type !== "custom") continue;
 				if (entry.customType === SWARM_OBJECTIVE_ENTRY && typeof entry.data === "string") {
 					objective = entry.data;
-					coordinating = true;
-				} else if (entry.customType === SWARM_COORDINATING_ENTRY) {
-					coordinating = entry.data === true;
-				} else if (entry.customType === SWARM_ACTIVITY && endsSwarm(entry.data)) {
-					coordinating = false;
 				} else if (entry.customType === SUBAGENT_REMOVED_ENTRY && typeof entry.data === "string") {
 					records.delete(entry.data);
 				} else if (entry.customType === SUBAGENT_ENTRY) {
@@ -1026,8 +990,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 					records.set(entry.data.id, structuredClone(entry.data));
 				}
 			}
-			if (goals.value && goals.value.status !== "completed" && goals.value.status !== "stopped")
-				coordinating = goals.value.status === "active";
 			for (const record of records.values()) {
 				if (!["running", "queued"].includes(record.status)) continue;
 				record.status = "interrupted";
@@ -1045,28 +1007,10 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				(!goals.value && ![...records.values()].some((record) => record.swarm))
 			)
 				return;
-			const board = await boardFor(ctx);
-			const pending: string[] = [];
-			for (const member of board.listMembers()) {
-				const record = member.agent_id && records.get(member.agent_id);
-				if (!record || record.swarm !== member.name || member.killed) continue;
-				if (waitingForModel(record)) {
-					ctx.ui.notify(
-						`Swarm @${member.name} awaits a model decision. Use /swarm triage ${member.name}.`,
-						"warning",
-					);
-				} else if (record.status === "waiting") {
-					const post = board.matchingPost(member);
-					if (post) pending.push(`${member.name} #${post.seq}`);
-					activity();
-				} else if (record.status === "interrupted") pending.push(`${member.name} interrupted`);
-			}
-			// A session_start context has no parent's executeTool. Recover with a fresh, permission-bound tool context.
-			if (pending.length)
-				ctx.ui.notify(
-					`Swarm recovery: ${pending.join(", ")}. Use swarm_recover to redeliver; review interrupted writes first.`,
-					"warning",
-				);
+			ctx.ui.notify(
+				"Saved Swarm state retained. Use /swarm resume for an open goal, or /swarm to inspect the board before recovering members.",
+				"info",
+			);
 		};
 		pi.on("session_start", (_event, ctx) => restore(ctx, "Session ended before this run completed"));
 		pi.on("session_shutdown", async () => {
@@ -1092,6 +1036,8 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			if (closing) throw new Error("Session is shutting down");
 			if (!args.prompt.trim()) throw new Error("Prompt must not be blank");
 			const previous = args.resume ? records.get(args.resume) : undefined;
+			if ((args.swarm || previous?.swarm) && !swarmEnabled)
+				throw new Error("Swarm is inactive. Only the user can enable it with /swarm.");
 			if ((args.swarm || previous?.swarm) && paused())
 				throw new Error("Swarm goal is paused or blocked. Use /swarm resume.");
 			const swarmName = args.swarm ?? previous?.swarm;
@@ -1991,7 +1937,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			return run;
 		};
 		const start = (run: Run): Run => {
-			if (closing || (run.record.swarm && stoppingSwarm)) throw new Error("Session is stopping");
+			if (closing || (run.record.swarm && (!swarmEnabled || stoppingSwarm))) throw new Error("Session is stopping");
 			if (
 				runs.has(run.record.id) ||
 				(run.resumeFile &&
@@ -2000,7 +1946,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 					))
 			)
 				throw new Error("Member is already running");
-			if (run.record.swarm && !run.resumeFile) setCoordinating(true);
 			records.set(run.record.id, run.record);
 			runs.set(run.record.id, run);
 			save(run.record);
@@ -2052,11 +1997,21 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				});
 			}
 			signal?.throwIfAborted();
-			if (closing || stoppingSwarm || runs.has(id) || activation !== swarmPromise || board.getMember(name)?.killed)
+			if (
+				!swarmEnabled ||
+				closing ||
+				stoppingSwarm ||
+				runs.has(id) ||
+				activation !== swarmPromise ||
+				board.getMember(name)?.killed
+			)
 				throw new Error("Swarm session changed or member is already running");
 			if (taskId && !sessionFile && !run.record.waitFor) assertDelegatableTask(ctx, taskId);
 		};
 		const controls: Controls = {
+			activate() {
+				setSwarmEnabled(true);
+			},
 			board: boardFor,
 			publish,
 			records,
@@ -2086,7 +2041,8 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 			},
 			setGoalStatus(status) {
 				goals.transition(status);
-				setCoordinating(status === "active");
+				coordinating = status === "active";
+				if (status === "stopped") setSwarmEnabled(false);
 				if (status !== "active") monitor?.stop();
 				else {
 					activity();
@@ -2099,7 +2055,6 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				if (objective !== text) recordActivity(pi, { action: "objective", actor: "coordinator", text });
 				pi.appendEntry(SWARM_OBJECTIVE_ENTRY, text);
 				objective = text;
-				coordinating = true;
 			},
 			async add(args, actor, ctx, signal) {
 				const board = await boardFor(ctx);
@@ -2267,7 +2222,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 							errors.map((error) => error.reason),
 							"Some Swarm members could not be retired",
 						);
-					if (name === "all" && goals.value?.status !== "active") setCoordinating(false);
+					if (name === "all" && goals.value?.status !== "active") setSwarmEnabled(false);
 					return members.map((member) => member.name);
 				} finally {
 					stoppingSwarm = false;
@@ -2462,7 +2417,7 @@ export function createSubagentsExtension(options: { agentDir?: string } = {}): E
 				swarm: Type.Optional(
 					Type.Boolean({
 						description:
-							"Launch native tasks as Swarm members task-ID. In-batch dependencies start automatically after successful prerequisites.",
+							"After the user enables Swarm with /swarm, launch native tasks as members task-ID. In-batch dependencies start automatically after successful prerequisites.",
 					}),
 				),
 				workspace_mode: Type.Optional(workspaceMode),

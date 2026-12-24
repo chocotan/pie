@@ -57,6 +57,7 @@ beforeEach(async () => {
 	await writeFile(file, "parent draft");
 	harness.settingsManager.setProjectTrusted(true);
 	await harness.session.bindExtensions({ mode: "rpc", uiContext: createTestUiContext() });
+	await harness.session.prompt("/swarm");
 });
 
 afterEach(async () => {

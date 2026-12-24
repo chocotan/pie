@@ -91,6 +91,7 @@ describe("Native Swarm actions", () => {
 	});
 
 	it("shows a repeated tool failure once, then targets only the chosen member from triage", async () => {
+		await command("");
 		const failed = () => call("swarm", { action: "title", title: "Denied" });
 		h.setResponses([failed(), failed(), failed(), failed(), readOrWait, readOrWait, readOrWait, readOrWait]);
 		const [{ agent_id }] = await add({ name: "owner", brief: "Investigate" });
@@ -114,6 +115,7 @@ describe("Native Swarm actions", () => {
 	});
 
 	it("recovers a missed handoff from triage without creating another post", async () => {
+		await command("");
 		h.setResponses([readOrWait, readOrWait, readOrWait, readOrWait]);
 		const [{ agent_id }] = await add({ name: "reader", brief: "Read evidence" });
 		const wait = () => execute("get_subagent_result", { agent_id, wait: true });
@@ -121,6 +123,7 @@ describe("Native Swarm actions", () => {
 		await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
 		await (await SwarmBoard.open(directory)).append("coordinator", "@reader verify");
 		await h.session.extensionRunner.emit({ type: "session_start", reason: "reload" });
+		await command("");
 		await execute("read_board", { status: true });
 		select.mockResolvedValueOnce("Recover");
 		await command("triage reader");
@@ -145,6 +148,7 @@ describe("Native Swarm actions", () => {
 			timestamp: Date.now(),
 			details: { posts: [seen], lastReadSeq: 0, head: 2 },
 		});
+		await command("");
 		expect(await execute("swarm_wait", { since: 289 })).toMatchObject({ status: "NOT_DONE", matching: missed });
 		expect(await execute("read_board", { channel: "main", since: 0, limit: 1 })).toMatchObject({
 			lastReadSeq: 2,
@@ -155,6 +159,7 @@ describe("Native Swarm actions", () => {
 	});
 
 	it("parks the coordinator and wakes it exactly once for a worker handoff", async () => {
+		await command("");
 		h.setResponses([call("swarm_wait", { since: 0 })]);
 		await h.session.prompt("Wait for the next handoff");
 		expect((await SwarmBoard.open(directory)).getMember("coordinator")?.wait_since).toBe(0);
@@ -174,6 +179,7 @@ describe("Native Swarm actions", () => {
 	});
 
 	it("binds helper permissions to the creator and allows more than eight helpers", async () => {
+		await command("");
 		const errors: string[] = [];
 		let helperTools: string[] = [];
 		let helperId = "";
@@ -218,6 +224,7 @@ describe("Native Swarm actions", () => {
 	it("briefs a numbered group in its first channel, wakes both by prefix and retires by name or group", async () => {
 		// A persisted member without an attached run is stopped, but has not been killed.
 		await (await SwarmBoard.open(directory)).ensureMember("idle", "worker");
+		await command("");
 		const title = "Check parser inputs";
 		expect(await execute("swarm", { action: "title", title })).toEqual({ title });
 		await execute("swarm", { action: "channel", op: "create", channel: "ui", topic: "Inputs" });
@@ -283,6 +290,7 @@ describe("Native Swarm actions", () => {
 	});
 
 	it("gives the narrator only board tools and accepts a structured view only from that role", async () => {
+		await command("");
 		const view = {
 			version: 1,
 			as_of_seq: 1,

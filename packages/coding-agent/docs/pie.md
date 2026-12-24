@@ -111,7 +111,7 @@ For a two-way exchange, start the child in the background. While the child is ru
 
 ### Swarm
 
-In a saved TUI or RPC session, `/swarm <objective>` asks the main agent to coordinate named native members. Optional templates include `/swarm investigate <problem>`, `/swarm implement <change>` and `/swarm write <topic>`. The board belongs to the parent session. A new objective does not free previous names. Use a new session for a separate board.
+Swarm tools start disabled. In a saved TUI or RPC session, only a user `/swarm` command enables them; tool calls, ordinary `Agent` runs and `TaskExecute` cannot start Swarm. `/swarm <objective>` asks the main agent to coordinate named native members. Optional templates include `/swarm investigate <problem>`, `/swarm implement <change>` and `/swarm write <topic>`. Bare `/swarm` enables the tools and opens Board without starting a goal or model turn. The board belongs to the parent session. A new objective does not free previous names. Use a new session for a separate board.
 
 #### Final goal and phases
 
@@ -141,7 +141,7 @@ Tab and Shift+Tab switch views, `#` followed by the post number and Enter jumps 
 
 To change a running Swarm, send the coordinator a normal message in the same session. For example, “Add a researcher to investigate caching. Post the evidence to the board and revise the plan before changing any code.” Ask the coordinator to relay scope changes to affected workers. Workers started with `/fork-sub` or `/fork-sub-nohis` report to the parent and have no board tools.
 
-`/swarm status` shows current members without starting a turn. The coordinator evaluates evidence, allocates work and reports results. It delegates all technical steps to named members, including small fixes and tests. The default is to report the plan and assign work in the same turn. The coordinator handles scope and permission choices within the request without seeking confirmation unless the user explicitly requests it. Existing tool permissions still apply. Delivery, a recorded blocker or `/swarm stop` ends coordinator mode. For instance, these two calls start two authors and a verifier.
+`/swarm status` shows current members without starting a turn. The coordinator evaluates evidence, allocates work and reports results. It retains every tool enabled in the main session and can inspect files, edit code, run commands and use plugins directly. It chooses direct work or delegation and keeps one writer per area. The default is to report the plan and start ready work in the same turn. The coordinator handles scope and permission choices within the request without seeking confirmation unless the user explicitly requests it. Existing session permissions still apply. Delivery or a recorded blocker ends coordinator mode; `/swarm stop` also disables Swarm tools. For instance, these two calls start two authors and a verifier.
 
 ```json
 { "action": "add", "name": "parser", "brief": "Post test evidence to @audit", "tasks": ["Own page breaks", "Own headers"] }
@@ -172,7 +172,7 @@ The coordinator creates a channel with `swarm({ action: "channel", op: "create",
 
 Numbered posts live in `~/.pie/swarm/<session-id>/board.jsonl`, the roster and cursors in `members.json`, and the board identity in `swarm.json`. Writes take a local lock; stale writers are rejected. Reload before retrying a stale operation. Keep one active writer per session. Channels filter board tools, not access to the filesystem. Do not put secrets in briefs or board messages.
 
-After a restart, reopen the saved parent conversation with `pie --resume` and ask the coordinator to resume the team or a named member. Pie reports pending handoffs. Have the coordinator call `swarm_recover({})` to redeliver unread matching posts to waiting members with the current tool permissions. After reviewing possible side effects, `swarm_recover({ member: "parser" })` can continue an interrupted or failed member with a saved transcript. No external file watcher runs; the log does not guarantee exactly-once execution of model actions. An unstarted job with no transcript needs a new assignment.
+After a restart or reload, saved Swarm state is retained but its tools and monitor stay disabled. Reopen the saved parent conversation with `pie --resume`, then use `/swarm resume` for an open goal or `/swarm` to enable the board without starting a goal. Inspect status and prior side effects before resuming work. The coordinator can call `swarm_recover({})` to redeliver unread matching posts to waiting members with the current tool permissions. `swarm_recover({ member: "parser" })` can continue an interrupted or failed member with a saved transcript. No external file watcher runs; the log does not guarantee exactly-once execution of model actions. An unstarted job with no transcript needs a new assignment.
 
 #### Member management
 
@@ -185,7 +185,7 @@ After a restart, reopen the saved parent conversation with `pie --resume` and as
 
 #### Delivery and Overview
 
-Start a `verifier` with `workspace: "inherit"` for work by authors. The author runs tests and posts results. The verifier calls `swarm({action:"review", name:"parser-1"})`, reads the latest evidence returned by the tool and inspects files at the returned path. It submits `swarm({action:"verify", passed:true, evidence:5, check:"Reviewed the parser and test output in #5"})`. Use `passed:false` for failures. The report names the workspace, evidence post and checks. An ordinary post cannot stand in for a verifier report.
+Start a `verifier` with `workspace: "inherit"` for work by authors. The author runs tests and posts results. The verifier calls `swarm({action:"review", name:"parser-1"})`, reads the latest evidence returned by the tool and inspects files at the returned path. When the coordinator authors the work, it posts its evidence and the verifier uses `name:"coordinator"` to review the main workspace. It submits `swarm({action:"verify", passed:true, evidence:5, check:"Reviewed the parser and test output in #5"})`. Use `passed:false` for failures. The report names the workspace, evidence post and checks. An ordinary post cannot stand in for a verifier report.
 
 The coordinator calls `swarm_finish({summary:"…"})`. It refuses unfinished work and requires a current passing report for each author workspace. Shared workspaces need one combined review. For a research-only team without a managed goal or a verifier, worker evidence is sufficient. The host compares Git HEAD, index, working files and non-ignored untracked files at review, report and delivery. A change requires a fresh review. Each check reads the working files. Split indexes, submodules and nested repositories are unsupported. Outside Git the report is marked unversioned and new posts from the reviewed author require another review. Changes on disk outside Git cannot be detected automatically. Reviewers must assess test coverage and outcomes themselves. The host does not run tests on their behalf.
 

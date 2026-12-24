@@ -23,6 +23,19 @@ import { resolveAgentModel, swarmPreferences, waitingForModel } from "./swarm-mo
 import { SwarmPane } from "./swarm-pane.ts";
 import { type SwarmTab, SwarmView } from "./swarm-view.ts";
 
+export const swarmToolNames = new Set([
+	"swarm",
+	"swarm_finish",
+	"swarm_channel",
+	"swarm_model",
+	"swarm_kill",
+	"swarm_recover",
+	"post_message",
+	"read_board",
+	"swarm_status",
+	"swarm_wait",
+]);
+
 const skillNames = [
 	"swarm",
 	"swarm-coordination",
@@ -84,6 +97,7 @@ const actions = Type.Object({
 export type SwarmAction = Static<typeof actions>;
 
 export interface Controls {
+	activate(): void;
 	board(ctx: ExtensionContext): Promise<SwarmBoard>;
 	publish(
 		actor: string,
@@ -173,10 +187,11 @@ export function swarmTool(pi: ExtensionAPI, controls: Controls, actor = "coordin
 	return defineTool({
 		name: "swarm",
 		label: "Manage Swarm",
+		defaultActive: false,
 		parameters: actions,
 		executionMode: "sequential",
 		description:
-			"Manage the shared board. Check status for model_pool preferences and models for available IDs. Choose a model per task on add (name + brief, optional tasks or n, channels, workspace, fork, role, model). Use model (name + model) to switch one member while running or resume it after a model failure. Other actions: title, kill, channel (op, channel, name), plan or narrator view. Readers use inherit. share and branch start from committed HEAD and are retained. Verifiers start review with name of author, inspect files, then verify with passed, evidence and check. Do not repeat invalid calls.",
+			"Manage the shared board after the user enables Swarm with /swarm. Check status for model_pool preferences and models for available IDs. Choose a model per task on add (name + brief, optional tasks or n, channels, workspace, fork, role, model). Use model (name + model) to switch one member while running or resume it after a model failure. Other actions: title, kill, channel (op, channel, name), plan or narrator view. Readers use inherit. share and branch start from committed HEAD and are retained. Verifiers start review with name of author, inspect files, then verify with passed, evidence and check. Do not repeat invalid calls.",
 		async execute(_id, args, signal, _update, toolContext) {
 			const ctx = parent ?? toolContext;
 			const board = await controls.board(ctx);
@@ -347,6 +362,7 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 	pi.registerTool({
 		name: "swarm_finish",
 		label: "Check Swarm delivery",
+		defaultActive: false,
 		executionMode: "sequential",
 		description:
 			"Finish only after all goal stages are complete, an independent verifier has accepted the entire goal using goal_id and each author workspace passes review. Never close a goal for a phase milestone. A genuine blocker instead records an incomplete [blocked] outcome. Keeps members and workspaces.",
@@ -362,6 +378,7 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 	pi.registerTool({
 		name: "swarm_channel",
 		label: "Swarm channel",
+		defaultActive: false,
 		executionMode: "sequential",
 		description:
 			"Create, archive or manage a Swarm channel. Subscribe/unsubscribe requires member. Use swarm_status to list channels.",
@@ -385,6 +402,7 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 	pi.registerTool({
 		name: "swarm_model",
 		label: "Swarm model",
+		defaultActive: false,
 		executionMode: "sequential",
 		description:
 			"List available provider/model IDs and model pool preferences with no arguments. Set member and model to switch only that member. Running and queued work continues. A member awaiting a model decision resumes immediately. A normal board waiter uses the choice on its next wake.",
@@ -398,6 +416,7 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 	pi.registerTool({
 		name: "swarm_kill",
 		label: "Retire Swarm members",
+		defaultActive: false,
 		executionMode: "sequential",
 		description:
 			"Stop one named member or 'all' Swarm members. Keeps transcripts and independent workspaces; integrate changes separately.",
@@ -409,6 +428,7 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 	pi.registerTool({
 		name: "swarm_recover",
 		label: "Resume Swarm delivery",
+		defaultActive: false,
 		executionMode: "sequential",
 		description:
 			"When asked to resume a Swarm, inspect swarm_status and prior side effects first. Call once per requested interrupted or failed member by name. A named model pause retries the same model. Without member, only redeliver missed handoffs to waiting members. This never resumes interrupted runs in bulk.",
@@ -423,7 +443,9 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 		description:
 			"Swarm <objective> | goal [new objective] | pause | resume | overview | board | members | graph | status | triage [member] | monitor | stop [member]",
 		async handler(args, ctx) {
+			if (ctx.inputSource === "extension") throw new Error("Only the user may enable Swarm with /swarm.");
 			const [command, ...rest] = args.trim().split(/\s+/);
+			controls.activate();
 			const board = await controls.board(ctx);
 			if (command === "goal" || command === "pause" || command === "resume") {
 				const goal = controls.goal();
@@ -436,7 +458,6 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 					);
 					return;
 				}
-				if (ctx.inputSource === "extension") throw new Error("Only the user may change a Swarm goal");
 				if (command === "goal") {
 					controls.startGoal(rest.join(" "), board, ctx);
 				} else {
@@ -450,7 +471,7 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 					controls.setGoalStatus("active");
 				}
 				pi.sendUserMessage(
-					`Continue Swarm goal: ${controls.goal()!.text}\nInspect status, tasks and board evidence. Resume interrupted work by name after checking side effects. Delegate the next ready stage.`,
+					`Continue Swarm goal: ${controls.goal()!.text}\nInspect status, tasks and board evidence. Resume interrupted work by name after checking side effects. Start the next ready stage directly or delegate it.`,
 					{ deliverAs: "steer" },
 				);
 				return;
@@ -472,7 +493,6 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 				return;
 			}
 			if (command === "stop") {
-				if (ctx.inputSource === "extension") throw new Error("Only the user may issue /swarm stop");
 				const names = await controls.retire(rest[0] ?? "all", board);
 				if (!rest.length || rest[0] === "all") controls.setGoalStatus("stopped");
 				ctx.ui.notify(`Stopped: ${names.join(", ") || "none"}. Workspaces retained.`, "info");
@@ -497,7 +517,6 @@ export function registerSwarmControls(pi: ExtensionAPI, controls: Controls): voi
 					: undefined;
 				const objective = template ? rest.join(" ") : args.trim();
 				if (!objective) throw new Error(`Usage: /swarm ${command} <objective>`);
-				if (ctx.inputSource === "extension") throw new Error("Only the user may start a Swarm goal");
 				const { coordinatorModel, modelPool } = swarmPreferences(pi);
 				if (coordinatorModel) {
 					const model = resolveAgentModel(ctx, coordinatorModel);
